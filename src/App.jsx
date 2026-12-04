@@ -1,13 +1,15 @@
 import { useState, useEffect } from 'react';
-import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { Routes, Route, Navigate, useLocation, useParams } from 'react-router-dom';
 import { useAuth } from './hooks/useAuth';
 import Sidebar from './components/Sidebar';
 import LoginPage from './pages/LoginPage';
 import OverviewPage from './pages/OverviewPage';
+import AnalyticsPage from './pages/AnalyticsPage';
 import UsersPage from './pages/UsersPage';
 import UserDetailPage from './pages/UserDetailPage';
 import RoomsPage from './pages/RoomsPage';
 import RoomDetailPage from './pages/RoomDetailPage';
+import CommunityPage from './pages/CommunityPage';
 import NotificationsPage from './pages/NotificationsPage';
 import CertificatesPage from './pages/CertificatesPage';
 import DashboardPage from './pages/DashboardPage';
@@ -16,6 +18,11 @@ import ActivityPage from './pages/ActivityPage';
 import PublicStatsPage from './pages/PublicStatsPage';
 import { signOut } from 'firebase/auth';
 import { auth } from './config/firebase';
+
+function LegacyBugRedirect() {
+    const { id } = useParams();
+    return <Navigate to={`/bugs/${id}`} replace />;
+}
 
 function ProtectedRoute({ children, user, loading, isAdmin }) {
     if (loading) {
@@ -77,7 +84,7 @@ function AccessDenied() {
         }}>
             <div style={{ fontSize: '3rem' }}>🔒</div>
             <h2 style={{ color: '#f87171', margin: 0 }}>Access Denied</h2>
-            <p style={{ maxWidth: 400 }}>Only <strong>admin@oneroom.living</strong> can access this panel. You are being signed out...</p>
+            <p style={{ maxWidth: 400 }}>Only authorized <strong>One Room</strong> admins can access this panel. You are being signed out...</p>
         </div>
     );
 }
@@ -121,17 +128,20 @@ function AdminLayout({ user, bugCounts, onBugCountsChange }) {
             <main className="main-content">
                 <Routes>
                     <Route path="/" element={<OverviewPage />} />
+                    <Route path="/analytics" element={<AnalyticsPage />} />
                     <Route path="/users" element={<UsersPage />} />
                     <Route path="/users/:id" element={<UserDetailPage />} />
                     <Route path="/rooms" element={<RoomsPage />} />
                     <Route path="/rooms/:id" element={<RoomDetailPage />} />
+                    <Route path="/community" element={<CommunityPage />} />
                     <Route path="/notifications" element={<NotificationsPage />} />
                     <Route path="/certificates" element={<CertificatesPage />} />
                     <Route path="/bugs" element={<DashboardPage onBugCountsChange={onBugCountsChange} />} />
                     <Route path="/activity" element={<ActivityPage />} />
+                    <Route path="/logs" element={<Navigate to="/activity" replace />} />
                     <Route path="/bugs/:id" element={<BugDetailPage />} />
                     {/* Legacy bug route redirect */}
-                    <Route path="/bug/:id" element={<Navigate to="/bugs/:id" replace />} />
+                    <Route path="/bug/:id" element={<LegacyBugRedirect />} />
                 </Routes>
             </main>
 

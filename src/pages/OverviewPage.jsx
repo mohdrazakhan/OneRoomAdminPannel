@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { collection, query, getDocs, orderBy, limit, onSnapshot } from 'firebase/firestore';
+import { collection, collectionGroup, query, getDocs, orderBy, limit } from 'firebase/firestore';
 import { db } from '../config/firebase';
 import { useNavigate } from 'react-router-dom';
 import { formatDistanceToNow } from 'date-fns';
@@ -7,53 +7,109 @@ import './OverviewPage.css';
 
 export default function OverviewPage() {
     const navigate = useNavigate();
-    const [stats, setStats] = useState({ users: 0, rooms: 0, bugs: 0, resolved: 0 });
+    const [stats, setStats] = useState({
+        users: 0,
+        activeUsers: 0,
+        paidUsers: 0,
+        rooms: 0,
+        trips: 0,
+        bugs: 0,
+        resolved: 0,
+        communityProfiles: 0,
+        pendingReviews: 0,
+    });
     const [recentUsers, setRecentUsers] = useState([]);
     const [recentBugs, setRecentBugs] = useState([]);
     const [recentRooms, setRecentRooms] = useState([]);
+    const [recentLogs, setRecentLogs] = useState([]);
     const [loading, setLoading] = useState(true);
 
     useEffect(() => {
         const fetchStats = async () => {
             try {
-                // Fetch all users
-                const usersSnap = await getDocs(collection(db, 'users'));
-                const userCount = usersSnap.size;
-                const usersData = usersSnap.docs.map(d => ({ id: d.id, ...d.data(), createdAt: d.data().createdAt?.toDate?.() }));
-                usersData.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+                const [
+                    usersSnap,
+                    roomsSnap,
+                    bugsSnap,
+                    communitySnap,
+                    modAppsSnap,
+                    genderReqsSnap,
+                    auditSnap,
+                ] = await Promise.all([
+                    getDocs(collection(db, 'users')),
+                    getDocs(collection(db, 'rooms')),
+                    getDocs(collection(db, 'bug_reports')),
+                    getDocs(collection(db, 'community_profiles')).catch(() => ({ docs: [], size: 0 })),
+                    getDocs(collection(db, 'community_mod_applications')).catch(() => ({ docs: [] })),
+                    getDocs(collection(db, 'community_gender_requests')).catch(() => ({ docs: [] })),
+                    getDocs(query(collectionGroup(db, 'auditLog'), orderBy('timestamp', 'desc'), limit(6)))
+                        .catch(() => ({ docs: [] })),
+                ]);
+
+                const usersData = usersSnap.docs.map(d => ({
+                    id: d.id,
+                    ...d.data(),
+                    createdAt: d.data().createdAt?.toDate?.() || null,
+                }));
+                usersData.sort((a, b) => (b.createdAt?.getTime?.() || 0) - (a.createdAt?.getTime?.() || 0));
                 setRecentUsers(usersData.slice(0, 5));
 
-                // Fetch all rooms
-                const roomsSnap = await getDocs(collection(db, 'rooms'));
-                const roomCount = roomsSnap.size;
-                const roomsData = roomsSnap.docs.map(d => ({ id: d.id, ...d.data(), createdAt: d.data().createdAt?.toDate?.() }));
-                roomsData.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+                const paidUsers = usersData.filter(
+                    u => u.subscriptionTier === 'standard' || u.subscriptionTier === 'plus'
+                ).length;
+
+                const roomsData = roomsSnap.docs.map(d => ({
+                    id: d.id,
+                    ...d.data(),
+                    createdAt: d.data().createdAt?.toDate?.() || null,
+                }));
+                roomsData.sort((a, b) => (b.createdAt?.getTime?.() || 0) - (a.createdAt?.getTime?.() || 0));
                 setRecentRooms(roomsData.slice(0, 5));
 
-                // Fetch all bugs
-                const bugsSnap = await getDocs(collection(db, 'bug_reports'));
-                const bugCount = bugsSnap.size;
+                const trips = roomsData.filter(r => r.settings?.isTrip === true).length;
+
                 let resolvedCount = 0;
                 const bugsData = bugsSnap.docs.map(d => {
                     const data = d.data();
-                    if (data.status === 'resolved' || data.status === 'closed') resolvedCount++;
-                    return { id: d.id, ...data, createdAt: data.createdAt?.toDate?.() };
+                    const s = (data.status || 'open').toLowerCase();
+                    if (s === 'resolved' || s === 'closed' || s === 'fixed' || s === 'done') {
+                        resolvedCount++;
+                    }
+                    return { id: d.id, ...data, createdAt: data.createdAt?.toDate?.() || null };
                 });
-                bugsData.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+                bugsData.sort((a, b) => (b.createdAt?.getTime?.() || 0) - (a.createdAt?.getTime?.() || 0));
                 setRecentBugs(bugsData.slice(0, 5));
 
-                // Count active users (those who are a member of at least 1 room)
                 const activeUserIds = new Set();
                 roomsData.forEach(r => {
                     (r.members || []).forEach(uid => activeUserIds.add(uid));
                 });
 
+                const pendingMods = modAppsSnap.docs.filter(d => (d.data().status || 'pending') === 'pending').length;
+                const pendingGender = genderReqsSnap.docs.filter(d => (d.data().status || 'pending') === 'pending').length;
+
+                const logsData = auditSnap.docs.map(d => {
+                    const data = d.data();
+                    const roomId = d.ref.parent?.parent?.id || null;
+                    return {
+                        id: d.id,
+                        roomId,
+                        ...data,
+                        timestamp: data.timestamp?.toDate?.() || data.clientTimestamp?.toDate?.() || null,
+                    };
+                });
+                setRecentLogs(logsData);
+
                 setStats({
-                    users: userCount,
+                    users: usersSnap.size,
                     activeUsers: activeUserIds.size,
-                    rooms: roomCount,
-                    bugs: bugCount,
+                    paidUsers,
+                    rooms: roomsSnap.size,
+                    trips,
+                    bugs: bugsSnap.size,
                     resolved: resolvedCount,
+                    communityProfiles: communitySnap.size || communitySnap.docs.length,
+                    pendingReviews: pendingMods + pendingGender,
                 });
             } catch (err) {
                 console.error('Failed to load stats:', err);
@@ -81,7 +137,7 @@ export default function OverviewPage() {
                     <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
                     Dashboard Overview
                 </h1>
-                <p className="page-subtitle">Monitor your app's key metrics at a glance</p>
+                <p className="page-subtitle">Real-time snapshot of users, rooms, community, bugs, and audit activity</p>
             </div>
 
             {/* Stats cards */}
@@ -94,7 +150,7 @@ export default function OverviewPage() {
                         <span className="ov-stat-number">{stats.users}</span>
                         <span className="ov-stat-label">Total Users</span>
                     </div>
-                    <span className="ov-stat-sub">{stats.activeUsers} active</span>
+                    <span className="ov-stat-sub">{stats.activeUsers} in rooms · {stats.paidUsers} paid</span>
                 </div>
 
                 <div className="ov-stat-card" onClick={() => navigate('/rooms')}>
@@ -103,8 +159,20 @@ export default function OverviewPage() {
                     </div>
                     <div className="ov-stat-info">
                         <span className="ov-stat-number">{stats.rooms}</span>
-                        <span className="ov-stat-label">Total Rooms</span>
+                        <span className="ov-stat-label">Rooms & Trips</span>
                     </div>
+                    <span className="ov-stat-sub">{stats.rooms - stats.trips} rooms · {stats.trips} trips</span>
+                </div>
+
+                <div className="ov-stat-card" onClick={() => navigate('/community')}>
+                    <div className="ov-stat-icon" style={{ '--accent': '#8b5cf6' }}>
+                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
+                    </div>
+                    <div className="ov-stat-info">
+                        <span className="ov-stat-number">{stats.communityProfiles}</span>
+                        <span className="ov-stat-label">Community Profiles</span>
+                    </div>
+                    <span className="ov-stat-sub">{stats.pendingReviews} pending reviews</span>
                 </div>
 
                 <div className="ov-stat-card" onClick={() => navigate('/bugs')}>
@@ -115,18 +183,9 @@ export default function OverviewPage() {
                         <span className="ov-stat-number">{stats.bugs}</span>
                         <span className="ov-stat-label">Bug Reports</span>
                     </div>
-                    <span className="ov-stat-sub">{stats.bugs - stats.resolved} open</span>
-                </div>
-
-                <div className="ov-stat-card">
-                    <div className="ov-stat-icon" style={{ '--accent': '#10b981' }}>
-                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M22 11.08V12a10 10 0 11-5.93-9.14"/><polyline points="22,4 12,14.01 9,11.01"/></svg>
-                    </div>
-                    <div className="ov-stat-info">
-                        <span className="ov-stat-number">{stats.resolved}</span>
-                        <span className="ov-stat-label">Resolved</span>
-                    </div>
-                    <span className="ov-stat-sub">{stats.bugs > 0 ? Math.round((stats.resolved / stats.bugs) * 100) : 0}% rate</span>
+                    <span className="ov-stat-sub">
+                        {stats.bugs - stats.resolved} open · {stats.bugs > 0 ? Math.round((stats.resolved / stats.bugs) * 100) : 0}% resolved
+                    </span>
                 </div>
             </div>
 
@@ -144,12 +203,12 @@ export default function OverviewPage() {
                     <div className="ov-list">
                         {recentUsers.map(u => (
                             <div key={u.id} className="ov-list-item" onClick={() => navigate(`/users/${u.id}`)}>
-                                <div className="ov-list-avatar" style={{ background: `hsl(${u.displayName?.charCodeAt(0) * 7 || 0}, 60%, 50%)` }}>
+                                <div className="ov-list-avatar" style={{ background: `hsl(${(u.displayName?.charCodeAt(0) || 0) * 7}, 60%, 50%)` }}>
                                     {u.displayName?.[0]?.toUpperCase() || u.email?.[0]?.toUpperCase() || '?'}
                                 </div>
                                 <div className="ov-list-info">
                                     <span className="ov-list-name">{u.displayName || 'Unknown'}</span>
-                                    <span className="ov-list-meta">{u.email || u.phoneNumber || '—'}</span>
+                                    <span className="ov-list-meta">{u.email || u.phoneNumber || '—'} · {u.subscriptionTier || 'free'}</span>
                                 </div>
                                 <span className="ov-list-time">{u.createdAt ? formatDistanceToNow(u.createdAt, { addSuffix: true }) : '—'}</span>
                             </div>
@@ -182,8 +241,39 @@ export default function OverviewPage() {
                     </div>
                 </div>
 
+                {/* Recent Audit Logs */}
+                <div className="ov-card">
+                    <div className="ov-card-header">
+                        <h3>
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14,2 14,8 20,8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+                            Recent Audit Logs
+                        </h3>
+                        <button className="ov-view-all" onClick={() => navigate('/logs')}>View all →</button>
+                    </div>
+                    <div className="ov-list">
+                        {recentLogs.length === 0 ? (
+                            <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', padding: '12px 0' }}>No audit logs recorded yet.</p>
+                        ) : (
+                            recentLogs.map(log => (
+                                <div
+                                    key={log.id}
+                                    className="ov-list-item"
+                                    onClick={() => log.roomId ? navigate(`/rooms/${log.roomId}`) : navigate('/logs')}
+                                >
+                                    <div className="ov-bug-dot ov-bug-dot-in-progress" />
+                                    <div className="ov-list-info">
+                                        <span className="ov-list-name">{log.action || 'event'} {log.expenseDescription ? `· ${log.expenseDescription}` : ''}</span>
+                                        <span className="ov-list-meta">{log.memberName || log.performedBy || 'System'}</span>
+                                    </div>
+                                    <span className="ov-list-time">{log.timestamp ? formatDistanceToNow(log.timestamp, { addSuffix: true }) : '—'}</span>
+                                </div>
+                            ))
+                        )}
+                    </div>
+                </div>
+
                 {/* Recent Bugs */}
-                <div className="ov-card ov-card-full">
+                <div className="ov-card">
                     <div className="ov-card-header">
                         <h3>
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M8 2l1.88 1.88M14.12 3.88L16 2M9 7.13v-1a3 3 0 016 0v1"/><path d="M12 20c-3.3 0-6-2.7-6-6v-3a6 6 0 0112 0v3c0 3.3-2.7 6-6 6z"/></svg>

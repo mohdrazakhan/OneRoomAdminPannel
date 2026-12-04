@@ -23,6 +23,8 @@ export default function RoomDetailPage() {
     const [expenses, setExpenses] = useState([]);
     const [tasks, setTasks] = useState([]);
     const [chats, setChats] = useState([]);
+    const [payments, setPayments] = useState([]);
+    const [auditLogs, setAuditLogs] = useState([]);
     const [loading, setLoading] = useState(true);
     const [activeTab, setActiveTab] = useState('members');
     const [userMap, setUserMap] = useState({});
@@ -62,10 +64,12 @@ export default function RoomDetailPage() {
             }
             setUserMap(uMap);
 
-            const [expSnap, taskSnap, chatSnap] = await Promise.all([
+            const [expSnap, taskSnap, chatSnap, paySnap, auditSnap] = await Promise.all([
                 getDocs(collection(db, 'rooms', id, 'expenses')).catch(() => ({ docs: [] })),
                 getDocs(collection(db, 'rooms', id, 'tasks')).catch(() => ({ docs: [] })),
                 getDocs(collection(db, 'rooms', id, 'chats')).catch(() => ({ docs: [] })),
+                getDocs(collection(db, 'rooms', id, 'payments')).catch(() => ({ docs: [] })),
+                getDocs(collection(db, 'rooms', id, 'auditLog')).catch(() => ({ docs: [] })),
             ]);
 
             const expList = expSnap.docs.map(d => ({ id: d.id, ...d.data(), createdAt: d.data().createdAt?.toDate?.() }));
@@ -79,6 +83,18 @@ export default function RoomDetailPage() {
             const chatList = chatSnap.docs.map(d => ({ id: d.id, ...d.data(), timestamp: d.data().timestamp?.toDate?.() }));
             chatList.sort((a, b) => (b.timestamp?.getTime?.() || 0) - (a.timestamp?.getTime?.() || 0));
             setChats(chatList);
+
+            const payList = paySnap.docs.map(d => ({ id: d.id, ...d.data(), createdAt: d.data().createdAt?.toDate?.() }));
+            payList.sort((a, b) => (b.createdAt?.getTime?.() || 0) - (a.createdAt?.getTime?.() || 0));
+            setPayments(payList);
+
+            const auditList = auditSnap.docs.map(d => ({
+                id: d.id,
+                ...d.data(),
+                ts: d.data().timestamp?.toDate?.() || d.data().clientTimestamp?.toDate?.() || null,
+            }));
+            auditList.sort((a, b) => (b.ts?.getTime?.() || 0) - (a.ts?.getTime?.() || 0));
+            setAuditLogs(auditList);
         } catch (err) {
             console.error('Failed to fetch room:', err);
         } finally {
@@ -194,8 +210,10 @@ export default function RoomDetailPage() {
     const tabs = [
         { key: 'members', label: 'Members', count: members.length },
         { key: 'expenses', label: 'Expenses', count: expenses.length },
+        { key: 'payments', label: 'Settlements', count: payments.length },
         { key: 'tasks', label: 'Tasks', count: tasks.length },
         { key: 'messages', label: 'Messages', count: chats.length },
+        { key: 'audit', label: 'Audit Log', count: auditLogs.length },
         ...(guests.length > 0 ? [{ key: 'guests', label: 'Guests', count: guests.length }] : []),
         { key: 'info', label: 'Info', count: null },
     ];
@@ -429,6 +447,55 @@ export default function RoomDetailPage() {
                                 </button>
                             </div>
                         ))}
+                    </div>
+                )}
+
+                {activeTab === 'payments' && (
+                    <div className="rd-items-list">
+                        {payments.length === 0 ? (
+                            <p className="rd-empty">No settlements recorded</p>
+                        ) : (
+                            payments.map(p => (
+                                <div key={p.id} className="rd-item">
+                                    <span className="rd-item-icon">💸</span>
+                                    <div className="rd-item-info">
+                                        <span className="rd-item-title">
+                                            {getName(p.payerId)} paid {getName(p.receiverId)}
+                                        </span>
+                                        <span className="rd-item-meta">
+                                            {p.note ? `${p.note} · ` : ''}
+                                            {p.createdAt ? formatDistanceToNow(p.createdAt, { addSuffix: true }) : '—'}
+                                        </span>
+                                    </div>
+                                    <span className="rd-item-amount">₹{Number(p.amount || 0).toLocaleString()}</span>
+                                </div>
+                            ))
+                        )}
+                    </div>
+                )}
+
+                {activeTab === 'audit' && (
+                    <div className="rd-items-list">
+                        {auditLogs.length === 0 ? (
+                            <p className="rd-empty">No audit logs recorded for this room</p>
+                        ) : (
+                            auditLogs.map(log => (
+                                <div key={log.id} className="rd-item">
+                                    <span className="rd-item-icon">📝</span>
+                                    <div className="rd-item-info">
+                                        <span className="rd-item-title">
+                                            {log.action || 'event'} {log.expenseDescription ? `· ${log.expenseDescription}` : ''}
+                                        </span>
+                                        <span className="rd-item-meta">
+                                            By {getName(log.performedBy) || log.memberName || 'System'}
+                                            {log.changes ? ` · ${JSON.stringify(log.changes)}` : ''}
+                                            {' · '}
+                                            {log.ts ? formatDistanceToNow(log.ts, { addSuffix: true }) : '—'}
+                                        </span>
+                                    </div>
+                                </div>
+                            ))
+                        )}
                     </div>
                 )}
 

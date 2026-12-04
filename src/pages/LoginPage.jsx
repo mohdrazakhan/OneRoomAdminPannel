@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { signInWithEmailAndPassword, signOut } from 'firebase/auth';
 import { auth } from '../config/firebase';
+import { checkIsPanelAdmin } from '../hooks/useAuth';
 import { useNavigate } from 'react-router-dom';
 import './LoginPage.css';
 
@@ -20,10 +21,11 @@ export default function LoginPage() {
         try {
             const cred = await signInWithEmailAndPassword(auth, email, password);
 
-            // SECURITY: Only admin@oneroom.living can access this panel
-            if (cred.user.email !== 'admin@oneroom.living') {
+            // SECURITY: Only panel admins can access this panel
+            const allowed = await checkIsPanelAdmin(cred.user);
+            if (!allowed) {
                 await signOut(auth);
-                setError('Access denied. Only admin@oneroom.living can access this panel.');
+                setError('Access denied. Only authorized One Room admins can access this panel.');
                 setLoading(false);
                 return;
             }

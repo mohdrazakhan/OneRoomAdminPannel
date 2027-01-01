@@ -1,6 +1,8 @@
 import { NavLink, useNavigate, useLocation } from 'react-router-dom';
 import { signOut } from 'firebase/auth';
 import { auth } from '../config/firebase';
+import { clearAllAdminCaches } from '../utils/adminCache';
+import oneRoomLogo from '../assets/logo.png';
 import './Sidebar.css';
 
 export default function Sidebar({ user, bugCounts, isMobileOpen, onCloseMobile }) {
@@ -8,6 +10,7 @@ export default function Sidebar({ user, bugCounts, isMobileOpen, onCloseMobile }
     const location = useLocation();
 
     const handleLogout = async () => {
+        clearAllAdminCaches();
         await signOut(auth);
         navigate('/login');
     };
@@ -23,17 +26,7 @@ export default function Sidebar({ user, bugCounts, isMobileOpen, onCloseMobile }
                 {/* Brand */}
                 <div className="sidebar-brand">
                     <div className="sidebar-logo">
-                        <svg width="32" height="32" viewBox="0 0 32 32" fill="none">
-                            <rect width="32" height="32" rx="8" fill="url(#logo-grad)" />
-                            <path d="M10 16.5C10 13.5 12.5 11 16 11C19.5 11 22 13.5 22 16.5C22 19.5 19.5 22 16 22" stroke="white" strokeWidth="2" strokeLinecap="round"/>
-                            <circle cx="16" cy="16.5" r="2" fill="white"/>
-                            <defs>
-                                <linearGradient id="logo-grad" x1="0" y1="0" x2="32" y2="32">
-                                    <stop stopColor="#8e7cf0"/>
-                                    <stop offset="1" stopColor="#674eeb"/>
-                                </linearGradient>
-                            </defs>
-                        </svg>
+                        <img src={oneRoomLogo} alt="One Room" className="sidebar-logo-img" />
                     </div>
                     <div className="sidebar-brand-text">
                         <span className="sidebar-title">One Room</span>
@@ -55,6 +48,15 @@ export default function Sidebar({ user, bugCounts, isMobileOpen, onCloseMobile }
                         <span>Overview</span>
                     </NavLink>
 
+                    <NavLink to="/analytics" className={({ isActive }) => `sidebar-link ${isActive ? 'active' : ''}`} onClick={onCloseMobile}>
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                            <line x1="18" y1="20" x2="18" y2="10"/>
+                            <line x1="12" y1="20" x2="12" y2="4"/>
+                            <line x1="6" y1="20" x2="6" y2="14"/>
+                        </svg>
+                        <span>Analytics</span>
+                    </NavLink>
+
                     <span className="sidebar-section-label">Management</span>
 
                     <NavLink to="/users" className={({ isActive }) => `sidebar-link ${isActive ? 'active' : ''}`} onClick={onCloseMobile}>
@@ -73,6 +75,16 @@ export default function Sidebar({ user, bugCounts, isMobileOpen, onCloseMobile }
                             <polyline points="9,22 9,12 15,12 15,22"/>
                         </svg>
                         <span>Rooms</span>
+                    </NavLink>
+
+                    <NavLink to="/community" className={({ isActive }) => `sidebar-link ${isActive ? 'active' : ''}`} onClick={onCloseMobile}>
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                            <circle cx="12" cy="12" r="10"/>
+                            <path d="M8 14s1.5 2 4 2 4-2 4-2"/>
+                            <line x1="9" y1="9" x2="9.01" y2="9"/>
+                            <line x1="15" y1="9" x2="15.01" y2="9"/>
+                        </svg>
+                        <span>Community</span>
                     </NavLink>
 
                     <NavLink to="/notifications" className={({ isActive }) => `sidebar-link ${isActive ? 'active' : ''}`} onClick={onCloseMobile}>
@@ -99,7 +111,19 @@ export default function Sidebar({ user, bugCounts, isMobileOpen, onCloseMobile }
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                             <polyline points="22,12 18,12 15,21 9,3 6,12 2,12"/>
                         </svg>
-                        <span>Activity</span>
+                        <span>Activity & Logs</span>
+                    </NavLink>
+
+                    <NavLink to="/leaderboard" className={({ isActive }) => `sidebar-link ${isActive ? 'active' : ''}`} onClick={onCloseMobile}>
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                            <path d="M6 9H4.5a2.5 2.5 0 010-5H6" />
+                            <path d="M18 9h1.5a2.5 2.5 0 000-5H18" />
+                            <path d="M4 22h16" />
+                            <path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22" />
+                            <path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22" />
+                            <path d="M18 2H6v7a6 6 0 0012 0V2Z" />
+                        </svg>
+                        <span>Top Users & Rooms</span>
                     </NavLink>
 
                     <span className="sidebar-section-label">Support</span>

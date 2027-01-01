@@ -13,6 +13,14 @@ export default function UserDetailPage() {
     const [user, setUser] = useState(null);
     const [rooms, setRooms] = useState([]);
     const [tokens, setTokens] = useState([]);
+    const [commProfile, setCommProfile] = useState(null);
+    const [personalFinance, setPersonalFinance] = useState({
+        expensesCount: 0,
+        expensesTotal: 0,
+        udharCount: 0,
+        udharTotal: 0,
+        billsCount: 0,
+    });
     const [loading, setLoading] = useState(true);
 
     useEffect(() => {
@@ -28,18 +36,38 @@ export default function UserDetailPage() {
                         dateOfBirth: snap.data().dateOfBirth?.toDate?.() || null,
                     });
 
-                    // Fetch rooms where this user is a member
-                    // Query rooms collection where members array contains this user's UID
+                    // Fetch rooms, tokens, community profile, and personal finance in parallel
                     const roomsQuery = query(
                         collection(db, 'rooms'),
                         where('members', 'array-contains', id)
                     );
-                    const roomsSnap = await getDocs(roomsQuery);
-                    setRooms(roomsSnap.docs.map(d => ({ id: d.id, ...d.data() })));
+                    const [roomsSnap, tokensSnap, commSnap, pExpSnap, udharSnap, billsSnap] = await Promise.all([
+                        getDocs(roomsQuery),
+                        getDocs(collection(db, 'users', id, 'tokens')).catch(() => ({ docs: [] })),
+                        getDoc(doc(db, 'community_profiles', id)).catch(() => null),
+                        getDocs(collection(db, 'users', id, 'personal_expenses')).catch(() => ({ docs: [] })),
+                        getDocs(collection(db, 'users', id, 'udhar_transactions')).catch(() => ({ docs: [] })),
+                        getDocs(collection(db, 'users', id, 'fixed_bills')).catch(() => ({ docs: [] })),
+                    ]);
 
-                    // Fetch tokens
-                    const tokensSnap = await getDocs(collection(db, 'users', id, 'tokens'));
+                    setRooms(roomsSnap.docs.map(d => ({ id: d.id, ...d.data() })));
                     setTokens(tokensSnap.docs.map(d => ({ id: d.id, ...d.data(), lastUsed: d.data().lastUsed?.toDate?.() })));
+                    if (commSnap && commSnap.exists()) {
+                        setCommProfile({ id: commSnap.id, ...commSnap.data() });
+                    }
+
+                    let expensesTotal = 0;
+                    pExpSnap.docs.forEach(d => { expensesTotal += Number(d.data().amount || 0); });
+                    let udharTotal = 0;
+                    udharSnap.docs.forEach(d => { udharTotal += Number(d.data().amount || 0); });
+
+                    setPersonalFinance({
+                        expensesCount: pExpSnap.docs.length,
+                        expensesTotal,
+                        udharCount: udharSnap.docs.length,
+                        udharTotal,
+                        billsCount: billsSnap.docs.length,
+                    });
                 }
             } catch (err) {
                 console.error('Failed to fetch user:', err);
@@ -148,6 +176,35 @@ export default function UserDetailPage() {
                                 ))}
                             </div>
                         )}
+                    </div>
+
+                    {/* Personal Finance & Community */}
+                    <div className="ud-card">
+                        <h3 className="ud-card-title">Personal Finance & Community</h3>
+                        <div className="ud-settings-grid">
+                            <div className="ud-setting-item">
+                                <span>Personal Expenses</span>
+                                <span className="ud-setting-badge ud-on">
+                                    {personalFinance.expensesCount} (₹{personalFinance.expensesTotal.toLocaleString('en-IN', { maximumFractionDigits: 0 })})
+                                </span>
+                            </div>
+                            <div className="ud-setting-item">
+                                <span>Udhar / Lending</span>
+                                <span className="ud-setting-badge ud-on">
+                                    {personalFinance.udharCount} (₹{personalFinance.udharTotal.toLocaleString('en-IN', { maximumFractionDigits: 0 })})
+                                </span>
+                            </div>
+                            <div className="ud-setting-item">
+                                <span>Fixed Bills</span>
+                                <span className="ud-setting-badge ud-on">{personalFinance.billsCount}</span>
+                            </div>
+                            <div className="ud-setting-item">
+                                <span>Community Role</span>
+                                <span className={`ud-setting-badge ${commProfile ? 'ud-on' : 'ud-off'}`}>
+                                    {commProfile ? `${commProfile.role || 'user'}${commProfile.moderationSuspended ? ' (Suspended)' : ''}` : 'Not opted in'}
+                                </span>
+                            </div>
+                        </div>
                     </div>
 
                     {/* FCM Tokens */}

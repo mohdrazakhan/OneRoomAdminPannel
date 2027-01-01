@@ -1,21 +1,42 @@
-import { useState, useEffect } from 'react';
-import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { useState, useEffect, useRef, lazy, Suspense } from 'react';
+import { Routes, Route, Navigate, useLocation, useParams, useNavigate } from 'react-router-dom';
 import { useAuth } from './hooks/useAuth';
 import Sidebar from './components/Sidebar';
-import LoginPage from './pages/LoginPage';
-import OverviewPage from './pages/OverviewPage';
-import UsersPage from './pages/UsersPage';
-import UserDetailPage from './pages/UserDetailPage';
-import RoomsPage from './pages/RoomsPage';
-import RoomDetailPage from './pages/RoomDetailPage';
-import NotificationsPage from './pages/NotificationsPage';
-import CertificatesPage from './pages/CertificatesPage';
-import DashboardPage from './pages/DashboardPage';
-import BugDetailPage from './pages/BugDetailPage';
-import ActivityPage from './pages/ActivityPage';
-import PublicStatsPage from './pages/PublicStatsPage';
 import { signOut } from 'firebase/auth';
 import { auth } from './config/firebase';
+import { clearAllAdminCaches } from './utils/adminCache';
+
+const IDLE_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes auto-lock
+
+const LoginPage = lazy(() => import('./pages/LoginPage'));
+const OverviewPage = lazy(() => import('./pages/OverviewPage'));
+const AnalyticsPage = lazy(() => import('./pages/AnalyticsPage'));
+const UsersPage = lazy(() => import('./pages/UsersPage'));
+const UserDetailPage = lazy(() => import('./pages/UserDetailPage'));
+const RoomsPage = lazy(() => import('./pages/RoomsPage'));
+const RoomDetailPage = lazy(() => import('./pages/RoomDetailPage'));
+const CommunityPage = lazy(() => import('./pages/CommunityPage'));
+const NotificationsPage = lazy(() => import('./pages/NotificationsPage'));
+const CertificatesPage = lazy(() => import('./pages/CertificatesPage'));
+const DashboardPage = lazy(() => import('./pages/DashboardPage'));
+const BugDetailPage = lazy(() => import('./pages/BugDetailPage'));
+const ActivityPage = lazy(() => import('./pages/ActivityPage'));
+const LeaderboardPage = lazy(() => import('./pages/LeaderboardPage'));
+const PublicStatsPage = lazy(() => import('./pages/PublicStatsPage'));
+
+function RouteLoader() {
+    return (
+        <div className="dashboard-loading">
+            <div className="loader-ring" />
+            <p>Loading page...</p>
+        </div>
+    );
+}
+
+function LegacyBugRedirect() {
+    const { id } = useParams();
+    return <Navigate to={`/bugs/${id}`} replace />;
+}
 
 function ProtectedRoute({ children, user, loading, isAdmin }) {
     if (loading) {
@@ -42,44 +63,39 @@ function ProtectedRoute({ children, user, loading, isAdmin }) {
         );
     }
 
-    // Not logged in → go to public page
-    if (!user) return <Navigate to="/public" replace />;
-
-    // Logged in but NOT admin → Access Denied
-    if (!isAdmin) {
-        return <AccessDenied />;
-    }
+    // Not logged in or unauthorized → redirect straight to login/public
+    if (!user || !isAdmin) return <Navigate to="/login" replace />;
 
     return children;
 }
 
-function AccessDenied() {
-    useEffect(() => {
-        // Auto sign-out non-admin users after 3 seconds
-        const timer = setTimeout(() => {
-            signOut(auth);
-        }, 3000);
-        return () => clearTimeout(timer);
-    }, []);
+function IdleSessionGuard() {
+    const navigate = useNavigate();
+    const lastActiveRef = useRef(0);
 
-    return (
-        <div style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            minHeight: '100vh',
-            background: 'var(--bg-root)',
-            color: 'var(--text-muted)',
-            flexDirection: 'column',
-            gap: '16px',
-            textAlign: 'center',
-            padding: '24px',
-        }}>
-            <div style={{ fontSize: '3rem' }}>🔒</div>
-            <h2 style={{ color: '#f87171', margin: 0 }}>Access Denied</h2>
-            <p style={{ maxWidth: 400 }}>Only <strong>admin@oneroom.living</strong> can access this panel. You are being signed out...</p>
-        </div>
-    );
+    useEffect(() => {
+        lastActiveRef.current = Date.now();
+        const markActive = () => {
+            lastActiveRef.current = Date.now();
+        };
+        const events = ['mousemove', 'mousedown', 'keydown', 'scroll', 'touchstart'];
+        events.forEach(ev => window.addEventListener(ev, markActive, { passive: true }));
+
+        const interval = setInterval(async () => {
+            if (Date.now() - lastActiveRef.current >= IDLE_TIMEOUT_MS) {
+                clearAllAdminCaches();
+                await signOut(auth).catch(() => {});
+                navigate('/login?reason=timeout', { replace: true });
+            }
+        }, 30000);
+
+        return () => {
+            events.forEach(ev => window.removeEventListener(ev, markActive));
+            clearInterval(interval);
+        };
+    }, [navigate]);
+
+    return null;
 }
 
 function AdminLayout({ user, bugCounts, onBugCountsChange }) {
@@ -87,6 +103,7 @@ function AdminLayout({ user, bugCounts, onBugCountsChange }) {
 
     return (
         <div className="app-layout">
+            <IdleSessionGuard />
             <Sidebar
                 user={user}
                 bugCounts={bugCounts}
@@ -96,19 +113,24 @@ function AdminLayout({ user, bugCounts, onBugCountsChange }) {
 
             {/* Mobile hamburger */}
             <button
+                type="button"
                 className="mobile-menu-btn"
+                aria-label="Open navigation menu"
                 onClick={() => setMobileOpen(true)}
                 style={{
                     display: 'none',
                     position: 'fixed',
-                    top: 16,
-                    left: 16,
+                    top: 14,
+                    left: 14,
                     zIndex: 90,
-                    background: 'var(--bg-card)',
-                    border: '1px solid var(--border)',
-                    borderRadius: 'var(--radius-md)',
+                    background: 'rgba(26, 26, 28, 0.86)',
+                    backdropFilter: 'blur(16px)',
+                    WebkitBackdropFilter: 'blur(16px)',
+                    border: '1px solid rgba(255, 255, 255, 0.1)',
+                    borderRadius: '14px',
                     padding: '10px',
-                    color: 'var(--text-secondary)',
+                    color: 'var(--text-primary)',
+                    boxShadow: '0 8px 20px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.1)',
                 }}
             >
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -119,20 +141,26 @@ function AdminLayout({ user, bugCounts, onBugCountsChange }) {
             </button>
 
             <main className="main-content">
-                <Routes>
-                    <Route path="/" element={<OverviewPage />} />
-                    <Route path="/users" element={<UsersPage />} />
-                    <Route path="/users/:id" element={<UserDetailPage />} />
-                    <Route path="/rooms" element={<RoomsPage />} />
-                    <Route path="/rooms/:id" element={<RoomDetailPage />} />
-                    <Route path="/notifications" element={<NotificationsPage />} />
-                    <Route path="/certificates" element={<CertificatesPage />} />
-                    <Route path="/bugs" element={<DashboardPage onBugCountsChange={onBugCountsChange} />} />
-                    <Route path="/activity" element={<ActivityPage />} />
-                    <Route path="/bugs/:id" element={<BugDetailPage />} />
-                    {/* Legacy bug route redirect */}
-                    <Route path="/bug/:id" element={<Navigate to="/bugs/:id" replace />} />
-                </Routes>
+                <Suspense fallback={<RouteLoader />}>
+                    <Routes>
+                        <Route path="/" element={<OverviewPage />} />
+                        <Route path="/analytics" element={<AnalyticsPage />} />
+                        <Route path="/users" element={<UsersPage />} />
+                        <Route path="/users/:id" element={<UserDetailPage />} />
+                        <Route path="/rooms" element={<RoomsPage />} />
+                        <Route path="/rooms/:id" element={<RoomDetailPage />} />
+                        <Route path="/community" element={<CommunityPage />} />
+                        <Route path="/notifications" element={<NotificationsPage />} />
+                        <Route path="/certificates" element={<CertificatesPage />} />
+                        <Route path="/bugs" element={<DashboardPage onBugCountsChange={onBugCountsChange} />} />
+                        <Route path="/activity" element={<ActivityPage />} />
+                        <Route path="/leaderboard" element={<LeaderboardPage />} />
+                        <Route path="/logs" element={<Navigate to="/activity" replace />} />
+                        <Route path="/bugs/:id" element={<BugDetailPage />} />
+                        {/* Legacy bug route redirect */}
+                        <Route path="/bug/:id" element={<LegacyBugRedirect />} />
+                    </Routes>
+                </Suspense>
             </main>
 
             <style>{`
@@ -151,12 +179,12 @@ export default function App() {
 
     // Public routes (no auth needed)
     if (location.pathname === '/public') {
-        return <PublicStatsPage />;
+        return <Suspense fallback={<RouteLoader />}><PublicStatsPage /></Suspense>;
     }
 
     if (location.pathname === '/login') {
         if (!loading && user && isAdmin) return <Navigate to="/" replace />;
-        return <LoginPage />;
+        return <Suspense fallback={<RouteLoader />}><LoginPage /></Suspense>;
     }
 
     return (

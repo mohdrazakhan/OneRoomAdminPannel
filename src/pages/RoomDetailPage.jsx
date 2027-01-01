@@ -56,7 +56,7 @@ export default function RoomDetailPage() {
                             uMap[uid] = u.displayName || u.email || 'Unknown';
                             return u;
                         }
-                    } catch (e) { /* ignore */ }
+                    } catch { /* ignore */ }
                     uMap[uid] = 'Unknown User';
                     return { id: uid, displayName: 'Unknown User' };
                 });
@@ -102,7 +102,10 @@ export default function RoomDetailPage() {
         }
     }, [id]);
 
-    useEffect(() => { fetchRoom(); }, [fetchRoom]);
+    useEffect(() => {
+        const timer = setTimeout(() => { void fetchRoom(); }, 0);
+        return () => clearTimeout(timer);
+    }, [fetchRoom]);
 
     const getName = (uid) => userMap[uid] || uid?.slice(0, 8) || '—';
 

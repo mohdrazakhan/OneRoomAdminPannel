@@ -1,0 +1,201 @@
+.pg-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 4px 4px;
+    margin-top: 8px;
+    flex-wrap: wrap;
+    font-size: 0.8rem;
+    color: var(--text-muted);
+}
+
+.pg-summary {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.pg-summary strong {
+    color: var(--text-secondary);
+}
+
+.pg-size-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: 4px;
+}
+
+.pg-size-select {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    color: var(--text-secondary);
+    font-size: 0.78rem;
+    padding: 3px 6px;
+    cursor: pointer;
+}
+
+.pg-size-select:hover {
+    border-color: var(--border-hover);
+}
+
+.pg-controls {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+}
+
+.pg-btn {
+    padding: 5px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+    font-size: 0.78rem;
+    font-weight: 600;
+    transition: all var(--transition-fast);
+}
+
+.pg-btn:hover:not(:disabled) {
+    border-color: var(--border-active);
+    color: var(--text-primary);
+    background: var(--bg-card-hover);
+}
+
+.pg-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+}
+
+.pg-num {
+    min-width: 30px;
+    padding: 5px 8px;
+}
+
+.pg-num.is-active {
+    background: var(--primary-dim);
+    border-color: var(--border-active);
+    color: var(--text-accent);
+}
+
+.pg-ellipsis {
+    padding: 0 4px;
+    color: var(--text-muted);
+}
+
+/* Shared page-level skeleton & action toolbar utilities */
+.ap-header-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+}
+
+.ap-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.ap-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 13px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    transition: all var(--transition-fast);
+}
+
+.ap-btn:hover:not(:disabled) {
+    border-color: var(--border-hover);
+    color: var(--text-primary);
+    background: var(--bg-card-hover);
+}
+
+.ap-btn:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+.ap-btn-primary {
+    background: var(--primary-dim);
+    border-color: var(--border-active);
+    color: var(--text-accent);
+}
+
+.ap-btn-primary:hover:not(:disabled) {
+    background: rgba(142, 124, 240, 0.24);
+    border-color: var(--primary);
+    color: var(--text-primary);
+}
+
+.ap-btn.is-busy svg {
+    animation: spin 0.9s linear infinite;
+}
+
+.ap-sync-meta {
+    color: var(--text-muted);
+    font-size: 0.8rem;
+}
+
+.ap-banner-error {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 14px;
+    margin-bottom: 14px;
+    border-radius: var(--radius-md);
+    background: var(--status-open-bg);
+    border: 1px solid rgba(248, 113, 113, 0.35);
+    color: var(--status-open);
+    font-size: 0.82rem;
+}
+
+.ap-banner-error button {
+    padding: 4px 10px;
+    border-radius: var(--radius-sm);
+    font-size: 0.78rem;
+    font-weight: 600;
+    background: rgba(255, 255, 255, 0.1);
+    color: var(--text-primary);
+}
+
+.ap-skeleton-table {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.ap-skeleton-row {
+    height: 40px;
+    border-radius: var(--radius-sm);
+    background: linear-gradient(
+        90deg,
+        rgba(255, 255, 255, 0.04) 25%,
+        rgba(255, 255, 255, 0.09) 50%,
+        rgba(255, 255, 255, 0.04) 75%
+    );
+    background-size: 400px 100%;
+    animation: apShimmer 1.4s ease-in-out infinite;
+}
+
+@keyframes apShimmer {
+    0% { background-position: -200px 0; }
+    100% { background-position: 200px 0; }
+}

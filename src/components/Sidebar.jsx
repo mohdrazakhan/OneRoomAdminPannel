@@ -1,6 +1,7 @@
 import { NavLink, useNavigate, useLocation } from 'react-router-dom';
 import { signOut } from 'firebase/auth';
 import { auth } from '../config/firebase';
+import { clearAllAdminCaches } from '../utils/adminCache';
 import './Sidebar.css';
 
 export default function Sidebar({ user, bugCounts, isMobileOpen, onCloseMobile }) {
@@ -8,6 +9,7 @@ export default function Sidebar({ user, bugCounts, isMobileOpen, onCloseMobile }
     const location = useLocation();
 
     const handleLogout = async () => {
+        clearAllAdminCaches();
         await signOut(auth);
         navigate('/login');
     };

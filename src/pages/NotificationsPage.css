@@ -249,3 +249,16 @@
     .notifications-page { padding: 60px 16px 20px; }
     .notif-layout { grid-template-columns: 1fr; }
 }
+
+.notif-field select {
+    width: 100%;
+    padding: .7rem .85rem;
+    color: inherit;
+    background: var(--input-bg, #111827);
+    color-scheme: dark;
+    border: 1px solid var(--border-color, #374151);
+    border-radius: .55rem;
+}
+.notif-field input[type="datetime-local"] { color-scheme: dark; }
+.scheduled-history { grid-column: 1 / -1; }
+.scheduled-heading { display: flex; justify-content: space-between; align-items: center; gap: .75rem; }

@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, useRef } from 'react';
 import { collection, collectionGroup, getDocs, query, orderBy, limit } from 'firebase/firestore';
 import { db } from '../config/firebase';
 import { fetchSubcollectionAcrossDocs } from '../utils/firestoreBatch';
+import { loadRoomsList, loadUsersList } from '../utils/dataLoaders';
 import { useNavigate } from 'react-router-dom';
 import { formatDistanceToNow, format, isToday, isYesterday } from 'date-fns';
 import './ActivityPage.css';
@@ -131,17 +132,17 @@ export default function ActivityPage() {
 
         const fetchInitial = async () => {
             try {
-                // Fast initial fetch: top-level docs + capped global logs + first batch of rooms
+                // Fast initial fetch: reuse shared users/rooms cache + capped global logs + first batch of rooms
                 const [
-                    roomsSnap,
-                    usersSnap,
+                    roomsEntry,
+                    usersEntry,
                     auditSnap,
                     adminLogsSnap,
                     poolSnap,
                     marketSnap,
                 ] = await Promise.all([
-                    getDocs(collection(db, 'rooms')),
-                    getDocs(collection(db, 'users')),
+                    loadRoomsList(),
+                    loadUsersList(),
                     getDocs(query(collectionGroup(db, 'auditLog'), orderBy('timestamp', 'desc'), limit(120)))
                         .catch(() => null),
                     getDocs(query(collection(db, 'admin_audit_logs'), orderBy('createdAt', 'desc'), limit(50)))
@@ -155,18 +156,15 @@ export default function ActivityPage() {
                 if (!active) return;
 
                 const rooms = {};
-                const roomsList = roomsSnap.docs.map(d => ({
-                    id: d.id,
-                    ...d.data(),
-                    createdAt: d.data().createdAt?.toDate?.() || null,
-                }));
-                roomsList.sort((a, b) => (b.createdAt?.getTime?.() || 0) - (a.createdAt?.getTime?.() || 0));
+                const roomsList = [...roomsEntry.data].sort(
+                    (a, b) => (b.createdAt?.getTime?.() || 0) - (a.createdAt?.getTime?.() || 0)
+                );
                 roomsList.forEach(r => { rooms[r.id] = r; });
 
                 const userMap = {};
-                usersSnap.docs.forEach(d => {
-                    const u = d.data();
-                    userMap[d.id] = u.displayName || u.email || u.phoneNumber || 'Unknown User';
+                const usersList = usersEntry.data;
+                usersList.forEach(u => {
+                    userMap[u.id] = u.displayName || u.email || u.phoneNumber || 'Unknown User';
                 });
 
                 roomsRef.current = rooms;
@@ -256,11 +254,12 @@ export default function ActivityPage() {
                 });
 
                 // Direct / Private chats (top 20 threads) & Personal Finance (top 25 users)
+                const sampleUserIds = usersList.slice(0, 25).map(u => u.id);
                 const [directChatsSnap, ...personalUserSnaps] = await Promise.all([
                     getDocs(query(collection(db, 'community_direct_chats'), limit(20))).catch(() => ({ docs: [] })),
-                    fetchSubcollectionAcrossDocs('users', usersSnap.docs.slice(0, 25).map(d => d.id), 'personal_expenses', 25, 20),
-                    fetchSubcollectionAcrossDocs('users', usersSnap.docs.slice(0, 25).map(d => d.id), 'udhar_transactions', 25, 20),
-                    fetchSubcollectionAcrossDocs('users', usersSnap.docs.slice(0, 25).map(d => d.id), 'fixed_bills', 25, 20),
+                    fetchSubcollectionAcrossDocs('users', sampleUserIds, 'personal_expenses', 25, 20),
+                    fetchSubcollectionAcrossDocs('users', sampleUserIds, 'udhar_transactions', 25, 20),
+                    fetchSubcollectionAcrossDocs('users', sampleUserIds, 'fixed_bills', 25, 20),
                 ]);
 
                 const directChatIds = directChatsSnap.docs.map(d => d.id);

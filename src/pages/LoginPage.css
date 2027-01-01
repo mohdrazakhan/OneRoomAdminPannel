@@ -220,10 +220,38 @@
   animation: spin 0.7s linear infinite;
 }
 
+.login-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  background: var(--status-progress-bg);
+  border: 1px solid rgba(251, 191, 36, 0.28);
+  border-radius: var(--radius-md);
+  color: var(--status-progress);
+  font-size: 0.82rem;
+  margin-bottom: 20px;
+}
+
+.login-security-badge {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 20px;
+  padding: 7px 12px;
+  border-radius: var(--radius-full);
+  background: rgba(52, 211, 153, 0.08);
+  border: 1px solid rgba(52, 211, 153, 0.2);
+  color: #34d399;
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
 .login-footer-text {
   text-align: center;
   font-size: 0.72rem;
   color: var(--text-muted);
-  margin-top: 24px;
+  margin-top: 12px;
   letter-spacing: 0.02em;
 }

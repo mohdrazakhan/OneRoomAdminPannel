@@ -3,7 +3,7 @@ import { collection, query, orderBy, onSnapshot, doc, updateDoc, arrayUnion, arr
 import { db } from '../config/firebase';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { formatDistanceToNow } from 'date-fns';
-import StatusBadge from '../components/StatusBadge';
+import Pagination from '../components/Pagination';
 import './DashboardPage.css';
 
 const KNOWN_STATUSES = ['open', 'in-progress', 'resolved', 'closed'];
@@ -39,6 +39,14 @@ function normalizeStatus(status) {
     return s; // keep unknown values as-is
 }
 
+function SortIcon({ field, sortField, sortDir }) {
+    return (
+        <span className={`sort-icon ${sortField === field ? 'sort-active' : ''}`}>
+            {sortField === field ? (sortDir === 'asc' ? '↑' : '↓') : '↕'}
+        </span>
+    );
+}
+
 export default function DashboardPage({ onBugCountsChange }) {
     const [bugs, setBugs] = useState([]);
     const [loading, setLoading] = useState(true);
@@ -49,6 +57,8 @@ export default function DashboardPage({ onBugCountsChange }) {
     const [toast, setToast] = useState(null);
     const [tagMenuBugId, setTagMenuBugId] = useState(null);
     const [tagFilter, setTagFilter] = useState(null);
+    const [page, setPage] = useState(1);
+    const [pageSize, setPageSize] = useState(25);
     const tagMenuRef = useRef(null);
     const navigate = useNavigate();
 
@@ -161,6 +171,10 @@ export default function DashboardPage({ onBugCountsChange }) {
     // Count bugs with unknown status (not in known list)
     const unknownCount = bugs.filter(b => !KNOWN_STATUSES.includes(b.status)).length;
 
+    const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+    const safePage = Math.min(page, totalPages);
+    const paginated = filtered.slice((safePage - 1) * pageSize, safePage * pageSize);
+
     const handleSort = (field) => {
         if (sortField === field) {
             setSortDir(d => d === 'asc' ? 'desc' : 'asc');
@@ -168,6 +182,7 @@ export default function DashboardPage({ onBugCountsChange }) {
             setSortField(field);
             setSortDir('desc');
         }
+        setPage(1);
     };
 
     const handleStatusChange = async (bugId, newStatus) => {
@@ -209,17 +224,12 @@ export default function DashboardPage({ onBugCountsChange }) {
         }
     };
 
-    const SortIcon = ({ field }) => (
-        <span className={`sort-icon ${sortField === field ? 'sort-active' : ''}`}>
-            {sortField === field ? (sortDir === 'asc' ? '↑' : '↓') : '↕'}
-        </span>
-    );
-
     if (loading) {
         return (
-            <div className="dashboard-loading">
-                <div className="loader-ring" />
-                <p>Loading bug reports...</p>
+            <div className="dashboard">
+                <div className="ap-skeleton-table" style={{ marginTop: 12 }}>
+                    {[1, 2, 3, 4, 5, 6, 7, 8].map(i => <div key={i} className="ap-skeleton-row" />)}
+                </div>
             </div>
         );
     }
@@ -293,10 +303,10 @@ export default function DashboardPage({ onBugCountsChange }) {
                             type="text"
                             placeholder="Search bugs or tags..."
                             value={searchQuery}
-                            onChange={(e) => setSearchQuery(e.target.value)}
+                            onChange={(e) => { setSearchQuery(e.target.value); setPage(1); }}
                         />
                         {searchQuery && (
-                            <button className="search-clear" onClick={() => setSearchQuery('')}>✕</button>
+                            <button className="search-clear" onClick={() => { setSearchQuery(''); setPage(1); }}>✕</button>
                         )}
                     </div>
                 </div>
@@ -306,7 +316,7 @@ export default function DashboardPage({ onBugCountsChange }) {
                             <button
                                 key={s}
                                 className={`filter-tab ${statusFilter === s ? 'filter-active' : ''}`}
-                                onClick={() => navigate(s === 'all' ? '/bugs' : `/bugs?status=${s}`)}
+                                onClick={() => { setPage(1); navigate(s === 'all' ? '/bugs' : `/bugs?status=${s}`); }}
                             >
                                 {s === 'all' ? 'All' : s.charAt(0).toUpperCase() + s.slice(1).replace('-', ' ')}
                             </button>
@@ -321,13 +331,13 @@ export default function DashboardPage({ onBugCountsChange }) {
                     <span className="tag-filter-label">Tags:</span>
                     <button
                         className={`tag-filter-chip ${!tagFilter ? 'tag-filter-active' : ''}`}
-                        onClick={() => setTagFilter(null)}
+                        onClick={() => { setTagFilter(null); setPage(1); }}
                     >All</button>
                     {allTags.map(tag => (
                         <button
                             key={tag}
                             className={`tag-filter-chip ${tagFilter === tag ? 'tag-filter-active' : ''}`}
-                            onClick={() => setTagFilter(tagFilter === tag ? null : tag)}
+                            onClick={() => { setTagFilter(tagFilter === tag ? null : tag); setPage(1); }}
                             style={{ '--tag-color': getTagColor(tag) }}
                         >
                             <span className="tag-dot" style={{ background: getTagColor(tag) }} />
@@ -354,22 +364,22 @@ export default function DashboardPage({ onBugCountsChange }) {
                         <thead>
                             <tr>
                                 <th className="th-title" onClick={() => handleSort('title')}>
-                                    Title <SortIcon field="title" />
+                                    Title <SortIcon field="title" sortField={sortField} sortDir={sortDir} />
                                 </th>
                                 <th className="th-tags">Tags</th>
                                 <th className="th-status">Status</th>
                                 <th className="th-contact" onClick={() => handleSort('contact')}>
-                                    Contact <SortIcon field="contact" />
+                                    Contact <SortIcon field="contact" sortField={sortField} sortDir={sortDir} />
                                 </th>
                                 <th className="th-date" onClick={() => handleSort('createdAt')}>
-                                    Reported <SortIcon field="createdAt" />
+                                    Reported <SortIcon field="createdAt" sortField={sortField} sortDir={sortDir} />
                                 </th>
                                 <th className="th-attachments">Files</th>
                                 <th className="th-actions">Actions</th>
                             </tr>
                         </thead>
                         <tbody>
-                            {filtered.map((bug) => (
+                            {paginated.map((bug) => (
                                 <tr key={bug.id} className="bug-row" onClick={() => navigate(`/bugs/${bug.id}`)}>
                                     <td className="td-title">
                                         <div className="bug-title-cell">
@@ -461,9 +471,14 @@ export default function DashboardPage({ onBugCountsChange }) {
                 </div>
             )}
 
-            <div className="dashboard-footer-info">
-                Showing {filtered.length} of {bugs.length} bug reports
-            </div>
+            <Pagination
+                totalItems={filtered.length}
+                currentPage={safePage}
+                pageSize={pageSize}
+                onPageChange={setPage}
+                onPageSizeChange={n => { setPageSize(n); setPage(1); }}
+                itemLabel="bug reports"
+            />
         </div>
     );
 }

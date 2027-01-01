@@ -1,9 +1,156 @@
-import { useState, useEffect } from 'react';
-import { collection, getDocs } from 'firebase/firestore';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { useNavigate } from 'react-router-dom';
+import {
+    doc,
+    getDoc,
+    collection,
+    collectionGroup,
+    getDocs,
+    getCountFromServer,
+} from 'firebase/firestore';
+import {
+    subDays,
+    startOfDay,
+    format,
+    formatDistanceToNow,
+    isAfter,
+} from 'date-fns';
 import { db } from '../config/firebase';
-import { fetchSubcollectionAcrossDocs } from '../utils/firestoreBatch';
-import { subDays, isAfter } from 'date-fns';
+import {
+    countSubcollectionAcrossDocs,
+    fetchSubcollectionAcrossDocsWithStatus,
+} from '../utils/firestoreBatch';
 import './AnalyticsPage.css';
+
+const CACHE_KEY = 'oneroom_analytics_cache_v3';
+const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+const OUTLIER_THRESHOLD_INR = 10_000_000; // ₹1 Cr
+
+const RANGES = [
+    { id: '7d', label: '7D', days: 7 },
+    { id: '30d', label: '30D', days: 30 },
+    { id: '90d', label: '90D', days: 90 },
+    { id: 'all', label: 'All Time', days: null },
+];
+
+const CATEGORY_COLORS = ['#818cf8', '#06b6d4', '#8b5cf6', '#34d399', '#f59e0b', '#f87171'];
+
+function toMillis(ts) {
+    if (!ts) return null;
+    if (typeof ts === 'number') return ts;
+    if (typeof ts?.toDate === 'function') return ts.toDate().getTime();
+    if (typeof ts?.seconds === 'number') return ts.seconds * 1000;
+    const parsed = Date.parse(ts);
+    return Number.isFinite(parsed) ? parsed : null;
+}
+
+function readCache() {
+    try {
+        const raw = localStorage.getItem(CACHE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || !parsed.timestamp || !parsed.core) {
+            return null;
+        }
+        return parsed;
+    } catch {
+        return null;
+    }
+}
+
+function writeCache(payload) {
+    try {
+        localStorage.setItem(CACHE_KEY, JSON.stringify(payload));
+    } catch {
+        // Ignore quota errors (e.g., very large datasets)
+    }
+}
+
+function formatINR(value) {
+    const num = Number(value || 0);
+    return `₹${num.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
+}
+
+function formatCompactINR(value) {
+    const num = Number(value || 0);
+    if (!Number.isFinite(num)) return '₹∞';
+    if (Math.abs(num) >= 1e12) return `₹${num.toExponential(2)}`;
+    if (num >= 10000000) return `₹${(num / 10000000).toFixed(2)}Cr`;
+    if (num >= 100000) return `₹${(num / 100000).toFixed(2)}L`;
+    return formatINR(num);
+}
+
+function normalizeBugStatus(raw) {
+    const s = String(raw || 'open').toLowerCase().trim();
+    if (s === 'in progress' || s === 'inprogress' || s === 'working' || s === 'in-progress') return 'in-progress';
+    if (s === 'resolved' || s === 'fixed' || s === 'done') return 'resolved';
+    if (s === 'closed' || s === 'wontfix' || s === 'rejected' || s === 'duplicate') return 'closed';
+    return 'open';
+}
+
+function isPermissionError(err) {
+    const code = err?.code || '';
+    const msg = String(err?.message || '').toLowerCase();
+    return code === 'permission-denied' || msg.includes('missing or insufficient permissions');
+}
+
+function buildTrendBuckets(userTimes, roomTimes, rangeId) {
+    const now = startOfDay(new Date());
+    let numBuckets;
+    let bucketDays;
+    let labelFmt;
+
+    if (rangeId === '7d') {
+        numBuckets = 7;
+        bucketDays = 1;
+        labelFmt = 'EEE';
+    } else if (rangeId === '30d') {
+        numBuckets = 10;
+        bucketDays = 3;
+        labelFmt = 'd MMM';
+    } else if (rangeId === '90d') {
+        numBuckets = 12;
+        bucketDays = 7;
+        labelFmt = 'd MMM';
+    } else {
+        // All time: last 12 weeks for clean readability
+        numBuckets = 12;
+        bucketDays = 7;
+        labelFmt = 'd MMM';
+    }
+
+    const totalDays = numBuckets * bucketDays;
+    const startMs = subDays(now, totalDays - 1).getTime();
+    const bucketMs = bucketDays * 24 * 60 * 60 * 1000;
+
+    const buckets = Array.from({ length: numBuckets }, (_, i) => {
+        const bStart = startMs + i * bucketMs;
+        const bEnd = bStart + bucketMs - 1;
+        return {
+            key: String(bStart),
+            label: format(new Date(bStart), labelFmt),
+            fullLabel: bucketDays === 1
+                ? format(new Date(bStart), 'MMM d, yyyy')
+                : `${format(new Date(bStart), 'MMM d')} – ${format(new Date(bEnd), 'MMM d')}`,
+            users: 0,
+            rooms: 0,
+        };
+    });
+
+    const addToBucket = (times, field) => {
+        times.forEach(t => {
+            if (!t || t < startMs) return;
+            const idx = Math.floor((t - startMs) / bucketMs);
+            if (idx >= 0 && idx < numBuckets) {
+                buckets[idx][field]++;
+            }
+        });
+    };
+
+    addToBucket(userTimes, 'users');
+    addToBucket(roomTimes, 'rooms');
+    return buckets;
+}
 
 function MetricBar({ label, value, total, color }) {
     const pct = total > 0 ? Math.round((value / total) * 100) : 0;
@@ -11,7 +158,9 @@ function MetricBar({ label, value, total, color }) {
         <div className="an-bar-row">
             <div className="an-bar-head">
                 <span className="an-bar-label">{label}</span>
-                <span className="an-bar-val">{value} <span className="an-bar-pct">({pct}%)</span></span>
+                <span className="an-bar-val">
+                    {value.toLocaleString('en-IN')} <span className="an-bar-pct">({pct}%)</span>
+                </span>
             </div>
             <div className="an-bar-track">
                 <div className="an-bar-fill" style={{ width: `${pct}%`, background: color }} />
@@ -20,279 +169,1046 @@ function MetricBar({ label, value, total, color }) {
     );
 }
 
-export default function AnalyticsPage() {
-    const [loading, setLoading] = useState(true);
-    const [data, setData] = useState(null);
+function SkeletonBlock({ height = 24, width = '100%' }) {
+    return <div className="an-skeleton" style={{ height, width }} aria-hidden="true" />;
+}
 
-    useEffect(() => {
-        const loadAnalytics = async () => {
-            try {
-                const [
-                    usersSnap,
-                    roomsSnap,
-                    bugsSnap,
-                    commProfilesSnap,
-                    commPoolSnap,
-                    commMarketSnap,
-                    commBlocksSnap,
-                ] = await Promise.all([
-                    getDocs(collection(db, 'users')),
-                    getDocs(collection(db, 'rooms')),
-                    getDocs(collection(db, 'bug_reports')),
-                    getDocs(collection(db, 'community_profiles')).catch(() => ({ docs: [] })),
-                    getDocs(collection(db, 'community_pool_messages')).catch(() => ({ docs: [] })),
-                    getDocs(collection(db, 'community_market_items')).catch(() => ({ docs: [] })),
-                    getDocs(collection(db, 'community_chat_blocks')).catch(() => ({ docs: [] })),
-                ]);
+function GrowthTrendChart({ buckets, rangeLabel }) {
+    const [hoveredIdx, setHoveredIdx] = useState(null);
+    const maxVal = Math.max(1, ...buckets.map(b => Math.max(b.users, b.rooms)));
+    const totalUsers = buckets.reduce((acc, b) => acc + b.users, 0);
+    const totalRooms = buckets.reduce((acc, b) => acc + b.rooms, 0);
+    const active = hoveredIdx !== null ? buckets[hoveredIdx] : null;
 
-                const userIds = usersSnap.docs.map(d => d.id);
-                const roomIds = roomsSnap.docs.map(d => d.id);
+    return (
+        <div className="an-card an-card-wide">
+            <div className="an-card-header-row">
+                <div>
+                    <h3>Growth Activity ({rangeLabel === 'All Time' ? 'Last 12 Weeks' : `Last ${rangeLabel}`})</h3>
+                    <p className="an-card-desc">
+                        <span className="an-dot an-dot-users" /> {totalUsers.toLocaleString('en-IN')} new users
+                        <span className="an-sep">·</span>
+                        <span className="an-dot an-dot-rooms" /> {totalRooms.toLocaleString('en-IN')} rooms &amp; trips created
+                    </p>
+                </div>
+                {active && (
+                    <div className="an-chart-readout">
+                        <span className="an-chart-date">{active.fullLabel}</span>
+                        <span><strong>{active.users}</strong> users</span>
+                        <span><strong>{active.rooms}</strong> rooms</span>
+                    </div>
+                )}
+            </div>
 
-                const [
-                    expensesList,
-                    tasksList,
-                    paymentsList,
-                    chatsList,
-                    personalExpList,
-                    udharList,
-                    fixedBillsList,
-                ] = await Promise.all([
-                    fetchSubcollectionAcrossDocs('rooms', roomIds, 'expenses'),
-                    fetchSubcollectionAcrossDocs('rooms', roomIds, 'tasks'),
-                    fetchSubcollectionAcrossDocs('rooms', roomIds, 'payments'),
-                    fetchSubcollectionAcrossDocs('rooms', roomIds, 'chats'),
-                    fetchSubcollectionAcrossDocs('users', userIds, 'personal_expenses'),
-                    fetchSubcollectionAcrossDocs('users', userIds, 'udhar_transactions'),
-                    fetchSubcollectionAcrossDocs('users', userIds, 'fixed_bills'),
-                ]);
+            <div className="an-chart-wrap" onMouseLeave={() => setHoveredIdx(null)}>
+                <div className="an-chart-grid">
+                    <span>{maxVal}</span>
+                    <span>{Math.round(maxVal / 2)}</span>
+                    <span>0</span>
+                </div>
+                <div className="an-chart-bars">
+                    {buckets.map((b, i) => {
+                        const uHeight = b.users > 0 ? Math.max(4, Math.round((b.users / maxVal) * 100)) : 0;
+                        const rHeight = b.rooms > 0 ? Math.max(4, Math.round((b.rooms / maxVal) * 100)) : 0;
+                        const isHovered = hoveredIdx === i;
+                        return (
+                            <div
+                                key={b.key}
+                                className={`an-chart-col ${isHovered ? 'is-hovered' : ''}`}
+                                onMouseEnter={() => setHoveredIdx(i)}
+                            >
+                                <div className="an-chart-col-bars">
+                                    <div
+                                        className="an-col-bar an-col-users"
+                                        style={{ height: `${uHeight}%` }}
+                                        title={`${b.fullLabel}: ${b.users} users`}
+                                    />
+                                    <div
+                                        className="an-col-bar an-col-rooms"
+                                        style={{ height: `${rHeight}%` }}
+                                        title={`${b.fullLabel}: ${b.rooms} rooms`}
+                                    />
+                                </div>
+                                <span className="an-chart-label">{b.label}</span>
+                            </div>
+                        );
+                    })}
+                </div>
+            </div>
+        </div>
+    );
+}
 
-                const now = new Date();
-                const d7 = subDays(now, 7);
-                const d30 = subDays(now, 30);
+/**
+ * Fetch Phase 1: fast top-level collections (7 parallel calls).
+ * Compact JSON shape so it caches cleanly in localStorage.
+ */
+async function fetchCoreAnalytics() {
+    const [
+        usersSnap,
+        roomsSnap,
+        bugsSnap,
+        commProfilesSnap,
+        commPoolCountRes,
+        commMarketSnap,
+        commBlocksCountRes,
+    ] = await Promise.all([
+        getDocs(collection(db, 'users')),
+        getDocs(collection(db, 'rooms')),
+        getDocs(collection(db, 'bug_reports')),
+        getDocs(collection(db, 'community_profiles')).catch(() => ({ docs: [] })),
+        getCountFromServer(collection(db, 'community_pool_messages'))
+            .then(s => s.data().count || 0)
+            .catch(() => 0),
+        getDocs(collection(db, 'community_market_items')).catch(() => ({ docs: [] })),
+        getCountFromServer(collection(db, 'community_chat_blocks'))
+            .then(s => s.data().count || 0)
+            .catch(() => 0),
+    ]);
 
-                // Users
-                const users = usersSnap.docs.map(d => ({
-                    id: d.id,
-                    ...d.data(),
-                    createdAt: d.data().createdAt?.toDate?.() || null,
-                }));
-                const new7d = users.filter(u => u.createdAt && isAfter(u.createdAt, d7)).length;
-                const new30d = users.filter(u => u.createdAt && isAfter(u.createdAt, d30)).length;
-                const tiers = { free: 0, standard: 0, plus: 0 };
-                users.forEach(u => {
-                    const t = (u.subscriptionTier || 'free').toLowerCase();
-                    if (tiers[t] !== undefined) tiers[t]++;
-                    else tiers.free++;
-                });
+    const users = usersSnap.docs.map(d => {
+        const x = d.data();
+        return {
+            t: toMillis(x.createdAt),
+            tier: (x.subscriptionTier || 'free').toLowerCase(),
+        };
+    });
 
-                // Rooms
-                const rooms = roomsSnap.docs.map(d => ({ id: d.id, ...d.data() }));
-                const trips = rooms.filter(r => r.settings?.isTrip === true).length;
-                const regularRooms = rooms.length - trips;
-                const activeUserIds = new Set();
-                let totalMembers = 0;
-                rooms.forEach(r => {
-                    const m = r.members || [];
-                    totalMembers += m.length;
-                    m.forEach(uid => activeUserIds.add(uid));
-                });
+    const activeUserIds = new Set();
+    let totalMembers = 0;
+    const rooms = roomsSnap.docs.map(d => {
+        const x = d.data();
+        const members = Array.isArray(x.members) ? x.members : [];
+        totalMembers += members.length;
+        members.forEach(uid => activeUserIds.add(uid));
+        return {
+            t: toMillis(x.createdAt),
+            isTrip: x.settings?.isTrip === true,
+            m: members.length,
+        };
+    });
 
-                // Room financials & tasks
-                let roomExpenseTotal = 0;
-                const expenseCategories = {};
-                expensesList.forEach(({ data: e }) => {
-                    roomExpenseTotal += Number(e.amount || 0);
-                    const cat = e.category || 'Other';
-                    expenseCategories[cat] = (expenseCategories[cat] || 0) + 1;
-                });
+    const bugs = bugsSnap.docs.map(d => {
+        const x = d.data();
+        return {
+            t: toMillis(x.createdAt),
+            s: normalizeBugStatus(x.status),
+        };
+    });
 
-                let paymentTotal = 0;
-                paymentsList.forEach(({ data }) => {
-                    paymentTotal += Number(data.amount || 0);
-                });
+    const commRoles = { user: 0, moderator: 0, admin: 0, creator: 0 };
+    const commGenders = { male: 0, female: 0, other: 0, unspecified: 0 };
+    commProfilesSnap.docs.forEach(d => {
+        const p = d.data();
+        const r = (p.role || 'user').toLowerCase();
+        if (commRoles[r] !== undefined) commRoles[r]++;
+        else commRoles.user++;
+        const g = (p.gender || 'unspecified').toLowerCase();
+        if (commGenders[g] !== undefined) commGenders[g]++;
+        else commGenders.unspecified++;
+    });
 
-                let completedTasks = 0;
-                tasksList.forEach(({ data }) => {
-                    if (data.isCompleted || data.status === 'completed') completedTasks++;
-                });
+    const marketAvailable = commMarketSnap.docs.filter(d => {
+        const m = d.data();
+        return !m.isSold && m.status !== 'Sold Out' && m.status !== 'Deleted';
+    }).length;
 
-                // Personal finance
-                let personalTotal = 0;
-                personalExpList.forEach(({ data }) => {
-                    personalTotal += Number(data.amount || 0);
-                });
-                let udharTotal = 0;
-                udharList.forEach(({ data }) => {
-                    udharTotal += Number(data.amount || 0);
-                });
+    return {
+        core: {
+            users,
+            activeUsers: activeUserIds.size,
+            totalMembers,
+            rooms,
+            bugs,
+            commCount: commProfilesSnap.docs.length,
+            commRoles,
+            commGenders,
+            commPoolCount: commPoolCountRes,
+            commMarketCount: commMarketSnap.docs.length,
+            marketAvailable,
+            commBlocksCount: commBlocksCountRes,
+        },
+        userIds: usersSnap.docs.map(d => d.id),
+        roomIds: roomsSnap.docs.map(d => d.id),
+    };
+}
 
-                // Community
-                const commProfiles = commProfilesSnap.docs.map(d => d.data());
-                const commRoles = { user: 0, moderator: 0, admin: 0, creator: 0 };
-                const commGenders = { male: 0, female: 0, other: 0, unspecified: 0 };
-                commProfiles.forEach(p => {
-                    const r = (p.role || 'user').toLowerCase();
-                    if (commRoles[r] !== undefined) commRoles[r]++;
-                    else commRoles.user++;
-                    const g = (p.gender || 'unspecified').toLowerCase();
-                    if (commGenders[g] !== undefined) commGenders[g]++;
-                    else commGenders.unspecified++;
-                });
+/**
+ * Fetch Phase 2: subcollection metrics using single collectionGroup queries &
+ * server-side aggregations first (7 queries instead of 2,779).
+ * Falls back cleanly per subcollection if collectionGroup rules aren't deployed yet.
+ */
+async function fetchDeepAnalytics(roomIds, userIds) {
+    let usedFallback = false;
+    const failedSources = [];
 
-                const marketAvailable = commMarketSnap.docs.filter(d => !d.data().isSold && d.data().status !== 'Sold Out' && d.data().status !== 'Deleted').length;
+    const normalizeOutlier = (subcol, label, id, data, parentId, path) => ({
+        id,
+        source: subcol,
+        label,
+        userId: parentId || data?.userId || '',
+        amount: Number(data?.amount || 0),
+        title:
+            subcol === 'udhar_transactions'
+                ? (data?.personName || data?.notes || 'Udhar entry')
+                : (data?.description || data?.notes || 'Personal expense'),
+        meta:
+            subcol === 'udhar_transactions'
+                ? `${data?.type || 'GIVEN'} · ${data?.status || 'PENDING'}`
+                : `${data?.category || 'Other'} · ${data?.paymentMode || 'Cash'}`,
+        createdAt: toMillis(data?.date || data?.createdAt),
+        path: path || `users/${parentId || data?.userId || 'unknown'}/${subcol}/${id}`,
+    });
 
-                // Bugs
-                const bugStatuses = { open: 0, 'in-progress': 0, resolved: 0, closed: 0 };
-                bugsSnap.docs.forEach(d => {
-                    const s = (d.data().status || 'open').toLowerCase().trim();
-                    if (s === 'in progress' || s === 'inprogress' || s === 'working' || s === 'in-progress') bugStatuses['in-progress']++;
-                    else if (s === 'resolved' || s === 'fixed' || s === 'done') bugStatuses.resolved++;
-                    else if (s === 'closed' || s === 'wontfix' || s === 'rejected' || s === 'duplicate') bugStatuses.closed++;
-                    else bugStatuses.open++;
-                });
-
-                setData({
-                    usersCount: users.length,
-                    activeUsers: activeUserIds.size,
-                    new7d,
-                    new30d,
-                    tiers,
-                    roomsCount: rooms.length,
-                    regularRooms,
-                    trips,
-                    avgMembers: rooms.length > 0 ? (totalMembers / rooms.length).toFixed(1) : '0',
-                    expensesCount: expensesList.length,
-                    roomExpenseTotal,
-                    expenseCategories: Object.entries(expenseCategories).sort((a, b) => b[1] - a[1]).slice(0, 6),
-                    paymentsCount: paymentsList.length,
-                    paymentTotal,
-                    tasksCount: tasksList.length,
-                    completedTasks,
-                    chatsCount: chatsList.length,
-                    personalCount: personalExpList.length,
-                    personalTotal,
-                    udharCount: udharList.length,
-                    udharTotal,
-                    fixedBillsCount: fixedBillsList.length,
-                    commCount: commProfiles.length,
-                    commRoles,
-                    commGenders,
-                    commPoolCount: commPoolSnap.docs.length,
-                    commMarketCount: commMarketSnap.docs.length,
-                    marketAvailable,
-                    commBlocksCount: commBlocksSnap.docs.length,
-                    bugsCount: bugsSnap.docs.length,
-                    bugStatuses,
-                });
-            } catch (err) {
-                console.error('Failed to load analytics:', err);
-            } finally {
-                setLoading(false);
-            }
+    // Single collectionGroup read computes count, sum, AND top 5 outliers in one pass
+    // (avoids runAggregationQuery 400 errors and duplicate outlier reads).
+    const runAmountCollection = async (label, parentCol, parentIds, subcol, collectOutliers = false) => {
+        const summarize = (entries) => {
+            let total = 0;
+            entries.forEach(item => { total += Number(item.data?.amount || 0); });
+            const outliers = collectOutliers
+                ? entries
+                    .map(item => normalizeOutlier(subcol, label, item.id, item.data, item.parentId, item.path))
+                    .filter(o => o.amount > 0)
+                    .sort((a, b) => b.amount - a.amount)
+                    .slice(0, 5)
+                : [];
+            return { count: entries.length, total, outliers };
         };
 
-        loadAnalytics();
+        try {
+            const snap = await getDocs(collectionGroup(db, subcol));
+            return summarize(
+                snap.docs.map(d => ({
+                    id: d.id,
+                    data: d.data(),
+                    parentId: d.ref.parent?.parent?.id || '',
+                    path: d.ref.path,
+                }))
+            );
+        } catch (err) {
+            if (isPermissionError(err)) {
+                usedFallback = true;
+                const res = await fetchSubcollectionAcrossDocsWithStatus(parentCol, parentIds, subcol, 35);
+                if (res.failed > 0 && res.failed === parentIds.length) {
+                    failedSources.push(label);
+                }
+                return summarize(
+                    res.docs.map(({ parentId, id, data }) => ({
+                        id,
+                        data,
+                        parentId,
+                        path: `${parentCol}/${parentId}/${subcol}/${id}`,
+                    }))
+                );
+            }
+            failedSources.push(label);
+            return { count: 0, total: 0, outliers: [] };
+        }
+    };
+
+    const runCount = async (label, parentCol, parentIds, subcol) => {
+        try {
+            const snap = await getCountFromServer(collectionGroup(db, subcol));
+            return Number(snap.data().count || 0);
+        } catch (err) {
+            if (isPermissionError(err)) {
+                usedFallback = true;
+                const res = await countSubcollectionAcrossDocs(parentCol, parentIds, subcol, 40);
+                if (res.failed > 0 && res.failed === parentIds.length) {
+                    failedSources.push(label);
+                }
+                return res.total;
+            }
+            failedSources.push(label);
+            return 0;
+        }
+    };
+
+    const runTasks = async () => {
+        try {
+            const snap = await getDocs(collectionGroup(db, 'tasks'));
+            let completed = 0;
+            snap.docs.forEach(d => {
+                const data = d.data();
+                if (data.isCompleted || data.status === 'completed') completed++;
+            });
+            return { total: snap.size, completed };
+        } catch (err) {
+            if (isPermissionError(err)) {
+                usedFallback = true;
+                const res = await fetchSubcollectionAcrossDocsWithStatus('rooms', roomIds, 'tasks', 35);
+                if (res.failed > 0 && res.failed === roomIds.length) {
+                    failedSources.push('Tasks');
+                }
+                let completed = 0;
+                res.docs.forEach(({ data }) => {
+                    if (data.isCompleted || data.status === 'completed') completed++;
+                });
+                return { total: res.docs.length, completed };
+            }
+            failedSources.push('Tasks');
+            return { total: 0, completed: 0 };
+        }
+    };
+
+    const runExpenses = async () => {
+        try {
+            const snap = await getDocs(collectionGroup(db, 'expenses'));
+            let totalAmount = 0;
+            const categories = {};
+            const items = [];
+            snap.docs.forEach(d => {
+                const e = d.data();
+                const amt = Number(e.amount || 0);
+                totalAmount += amt;
+                const cat = e.category || 'Other';
+                categories[cat] = (categories[cat] || 0) + 1;
+                items.push([toMillis(e.createdAt), amt, cat]);
+            });
+            return { count: snap.size, total: totalAmount, categories, items };
+        } catch (err) {
+            if (isPermissionError(err)) {
+                usedFallback = true;
+                const res = await fetchSubcollectionAcrossDocsWithStatus('rooms', roomIds, 'expenses', 35);
+                if (res.failed > 0 && res.failed === roomIds.length) {
+                    failedSources.push('Room Expenses');
+                }
+                let totalAmount = 0;
+                const categories = {};
+                const items = [];
+                res.docs.forEach(({ data: e }) => {
+                    const amt = Number(e.amount || 0);
+                    totalAmount += amt;
+                    const cat = e.category || 'Other';
+                    categories[cat] = (categories[cat] || 0) + 1;
+                    items.push([toMillis(e.createdAt), amt, cat]);
+                });
+                return { count: res.docs.length, total: totalAmount, categories, items };
+            }
+            failedSources.push('Room Expenses');
+            return { count: 0, total: 0, categories: {}, items: [] };
+        }
+    };
+
+    const [
+        expenses,
+        tasks,
+        payments,
+        chatsCount,
+        personal,
+        udhar,
+        fixedBillsCount,
+    ] = await Promise.all([
+        runExpenses(),
+        runTasks(),
+        runAmountCollection('Settlements', 'rooms', roomIds, 'payments', false),
+        runCount('Room Chats', 'rooms', roomIds, 'chats'),
+        runAmountCollection('Personal Expense', 'users', userIds, 'personal_expenses', true),
+        runAmountCollection('Udhar', 'users', userIds, 'udhar_transactions', true),
+        runCount('Fixed Bills', 'users', userIds, 'fixed_bills'),
+    ]);
+
+    const topPersonalFinance = [...personal.outliers, ...udhar.outliers]
+        .filter(item => item.amount > 0)
+        .sort((a, b) => b.amount - a.amount)
+        .slice(0, 6);
+
+    return {
+        deep: {
+            expensesCount: expenses.count,
+            roomExpenseTotal: expenses.total,
+            expenseCategories: expenses.categories,
+            // Compact array [timestampMs, amount, category] for dynamic range filtering
+            expenseSamples: expenses.items.length <= 4000 ? expenses.items : null,
+            paymentsCount: payments.count,
+            paymentTotal: payments.total,
+            tasksCount: tasks.total,
+            completedTasks: tasks.completed,
+            chatsCount,
+            personalCount: personal.count,
+            personalTotal: personal.total,
+            udharCount: udhar.count,
+            udharTotal: udhar.total,
+            fixedBillsCount,
+            topPersonalFinance,
+        },
+        meta: {
+            usedFallback,
+            failedSources,
+        },
+    };
+}
+
+export default function AnalyticsPage() {
+    const navigate = useNavigate();
+    const [initialCache] = useState(() => readCache());
+
+    const [core, setCore] = useState(initialCache?.core || null);
+    const [deep, setDeep] = useState(initialCache?.deep || null);
+    const [meta, setMeta] = useState(initialCache?.meta || { usedFallback: false, failedSources: [] });
+    const [lastUpdated, setLastUpdated] = useState(initialCache?.timestamp || null);
+    const [loadTimeMs, setLoadTimeMs] = useState(initialCache?.loadTimeMs || null);
+
+    const [coreLoading, setCoreLoading] = useState(!initialCache?.core);
+    const [deepLoading, setDeepLoading] = useState(!initialCache?.deep);
+    const [refreshing, setRefreshing] = useState(false);
+    const [error, setError] = useState(null);
+    const [range, setRange] = useState('30d');
+    const [tick, setTick] = useState(0);
+    const [outlierUsers, setOutlierUsers] = useState({});
+    const [copiedPath, setCopiedPath] = useState(null);
+
+    const mountedRef = useRef(true);
+    const reqIdRef = useRef(0);
+    const hasCoreRef = useRef(Boolean(initialCache?.core));
+
+    useEffect(() => {
+        mountedRef.current = true;
+        const interval = setInterval(() => setTick(t => t + 1), 30000);
+        return () => {
+            mountedRef.current = false;
+            clearInterval(interval);
+        };
     }, []);
 
-    if (loading) {
-        return <div className="dashboard-loading"><div className="loader-ring" /><p>Computing platform analytics...</p></div>;
+    const loadAll = useCallback(async ({ force = false } = {}) => {
+        const currentCache = readCache();
+        if (!force && currentCache && Date.now() - currentCache.timestamp < CACHE_TTL_MS && currentCache.deep) {
+            if (!mountedRef.current) return;
+            hasCoreRef.current = true;
+            setCore(currentCache.core);
+            setDeep(currentCache.deep);
+            setMeta(currentCache.meta || { usedFallback: false, failedSources: [] });
+            setLastUpdated(currentCache.timestamp);
+            setLoadTimeMs(currentCache.loadTimeMs || null);
+            setCoreLoading(false);
+            setDeepLoading(false);
+            setRefreshing(false);
+            return;
+        }
+
+        const myReqId = ++reqIdRef.current;
+        const t0 = performance.now();
+        setError(null);
+        if (force || hasCoreRef.current) setRefreshing(true);
+        if (!hasCoreRef.current) setCoreLoading(true);
+        setDeepLoading(true);
+
+        try {
+            const { core: nextCore, userIds, roomIds } = await fetchCoreAnalytics();
+            if (!mountedRef.current || reqIdRef.current !== myReqId) return;
+
+            hasCoreRef.current = true;
+            setCore(nextCore);
+            setCoreLoading(false);
+
+            const { deep: nextDeep, meta: nextMeta } = await fetchDeepAnalytics(roomIds, userIds);
+            if (!mountedRef.current || reqIdRef.current !== myReqId) return;
+
+            const elapsed = Math.round(performance.now() - t0);
+            const ts = Date.now();
+            setDeep(nextDeep);
+            setMeta(nextMeta);
+            setLastUpdated(ts);
+            setLoadTimeMs(elapsed);
+            setDeepLoading(false);
+            setRefreshing(false);
+
+            writeCache({
+                timestamp: ts,
+                loadTimeMs: elapsed,
+                core: nextCore,
+                deep: nextDeep,
+                meta: nextMeta,
+            });
+        } catch (err) {
+            console.error('Failed to load analytics:', err);
+            if (!mountedRef.current || reqIdRef.current !== myReqId) return;
+            setError(err?.message || 'Unable to load platform analytics.');
+            setCoreLoading(false);
+            setDeepLoading(false);
+            setRefreshing(false);
+        }
+    }, []);
+
+    useEffect(() => {
+        const isFresh =
+            initialCache &&
+            Date.now() - initialCache.timestamp < CACHE_TTL_MS &&
+            Boolean(initialCache.deep);
+        if (isFresh) return;
+
+        const timer = setTimeout(() => {
+            loadAll({ force: false });
+        }, 0);
+        return () => clearTimeout(timer);
+    }, [initialCache, loadAll]);
+
+    // Resolve displayName/email ONLY in memory for top outlier UIDs (never cached in localStorage)
+    useEffect(() => {
+        const items = deep?.topPersonalFinance || [];
+        const missingUids = [...new Set(items.map(i => i.userId).filter(uid => uid && !outlierUsers[uid]))];
+        if (missingUids.length === 0) return;
+
+        let cancelled = false;
+        Promise.all(
+            missingUids.map(async uid => {
+                try {
+                    const snap = await getDoc(doc(db, 'users', uid));
+                    if (!snap.exists()) return [uid, { name: 'Deleted/Unknown user', contact: uid }];
+                    const d = snap.data();
+                    return [uid, { name: d.displayName || 'Unnamed user', contact: d.email || d.phoneNumber || uid }];
+                } catch {
+                    return [uid, { name: 'User', contact: uid }];
+                }
+            })
+        ).then(entries => {
+            if (cancelled) return;
+            setOutlierUsers(prev => {
+                const next = { ...prev };
+                entries.forEach(([uid, info]) => { next[uid] = info; });
+                return next;
+            });
+        });
+
+        return () => { cancelled = true; };
+    }, [deep?.topPersonalFinance, outlierUsers]);
+
+    const handleCopyPath = useCallback(async (path) => {
+        try {
+            await navigator.clipboard.writeText(path);
+            setCopiedPath(path);
+            setTimeout(() => setCopiedPath(prev => (prev === path ? null : prev)), 2000);
+        } catch {
+            // Clipboard unavailable
+        }
+    }, []);
+
+    const activeRangeObj = RANGES.find(r => r.id === range) || RANGES[1];
+
+    const computed = useMemo(() => {
+        if (!core) return null;
+
+        const now = new Date();
+        const d7 = subDays(now, 7);
+        const d30 = subDays(now, 30);
+        const cutoff = activeRangeObj.days ? subDays(now, activeRangeObj.days) : null;
+        const inRange = ms => !cutoff || (ms !== null && isAfter(new Date(ms), cutoff));
+
+        const usersCount = core.users.length;
+        const new7d = core.users.filter(u => u.t && isAfter(new Date(u.t), d7)).length;
+        const new30d = core.users.filter(u => u.t && isAfter(new Date(u.t), d30)).length;
+        const usersInRange = core.users.filter(u => inRange(u.t)).length;
+
+        const tiers = { free: 0, standard: 0, plus: 0 };
+        core.users.forEach(u => {
+            if (tiers[u.tier] !== undefined) tiers[u.tier]++;
+            else tiers.free++;
+        });
+        const paidUsers = tiers.standard + tiers.plus;
+
+        const roomsCount = core.rooms.length;
+        const filteredRooms = core.rooms.filter(r => inRange(r.t));
+        const tripsAll = core.rooms.filter(r => r.isTrip).length;
+        const regularAll = roomsCount - tripsAll;
+        const tripsInRange = filteredRooms.filter(r => r.isTrip).length;
+        const avgMembers = roomsCount > 0 ? (core.totalMembers / roomsCount).toFixed(1) : '0';
+
+        const bugStatuses = { open: 0, 'in-progress': 0, resolved: 0, closed: 0 };
+        const filteredBugs = core.bugs.filter(b => inRange(b.t));
+        filteredBugs.forEach(b => {
+            if (bugStatuses[b.s] !== undefined) bugStatuses[b.s]++;
+            else bugStatuses.open++;
+        });
+        const resolvedRate = filteredBugs.length > 0
+            ? Math.round(((bugStatuses.resolved + bugStatuses.closed) / filteredBugs.length) * 100)
+            : 0;
+
+        // Expense breakdown reacts to selected date range when samples are present
+        let expCount = deep?.expensesCount || 0;
+        let expTotal = deep?.roomExpenseTotal || 0;
+        let catMap = deep?.expenseCategories || {};
+        if (deep?.expenseSamples && cutoff) {
+            expCount = 0;
+            expTotal = 0;
+            catMap = {};
+            deep.expenseSamples.forEach(([t, amt, cat]) => {
+                if (inRange(t)) {
+                    expCount++;
+                    expTotal += Number(amt || 0);
+                    catMap[cat] = (catMap[cat] || 0) + 1;
+                }
+            });
+        }
+        const expenseCategories = Object.entries(catMap)
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 6);
+
+        const trendBuckets = buildTrendBuckets(
+            core.users.map(u => u.t),
+            core.rooms.map(r => r.t),
+            range
+        );
+
+        return {
+            usersCount,
+            usersInRange,
+            new7d,
+            new30d,
+            paidUsers,
+            tiers,
+            activeUsers: core.activeUsers,
+            roomsCount,
+            roomsInRange: filteredRooms.length,
+            tripsInRange,
+            regularRooms: regularAll,
+            trips: tripsAll,
+            avgMembers,
+            bugsTotal: core.bugs.length,
+            bugsInRange: filteredBugs.length,
+            bugStatuses,
+            resolvedRate,
+            expCount,
+            expTotal,
+            expenseCategories,
+            trendBuckets,
+        };
+    }, [core, deep, range, activeRangeObj.days]);
+
+    const updatedLabel = useMemo(() => {
+        void tick;
+        if (!lastUpdated) return null;
+        return formatDistanceToNow(new Date(lastUpdated), { addSuffix: true });
+    }, [lastUpdated, tick]);
+
+    const handleExportCsv = useCallback(() => {
+        if (!computed || !core) return;
+        const rows = [
+            ['Metric', 'Value', 'Range'],
+            ['Total Users', computed.usersCount, 'All Time'],
+            ['New Users', computed.usersInRange, activeRangeObj.label],
+            ['Active Users in Rooms', computed.activeUsers, 'All Time'],
+            ['Paid Users (Standard + Plus)', computed.paidUsers, 'All Time'],
+            ['Total Rooms & Trips', computed.roomsCount, 'All Time'],
+            ['New Rooms & Trips', computed.roomsInRange, activeRangeObj.label],
+            ['Regular Rooms', computed.regularRooms, 'All Time'],
+            ['Trips', computed.trips, 'All Time'],
+            ['Avg Members per Room', computed.avgMembers, 'All Time'],
+            ['Room Expense Volume (INR)', Math.round(computed.expTotal), activeRangeObj.label],
+            ['Room Expense Count', computed.expCount, activeRangeObj.label],
+            ['Settlements Volume (INR)', Math.round(deep?.paymentTotal || 0), 'All Time'],
+            ['Settlements Count', deep?.paymentsCount || 0, 'All Time'],
+            ['Personal Expenses Volume (INR)', Math.round(deep?.personalTotal || 0), 'All Time'],
+            ['Personal Expenses Count', deep?.personalCount || 0, 'All Time'],
+            ['Udhar Volume (INR)', Math.round(deep?.udharTotal || 0), 'All Time'],
+            ['Udhar Count', deep?.udharCount || 0, 'All Time'],
+            ['Fixed Bills Count', deep?.fixedBillsCount || 0, 'All Time'],
+            ['Room Chat Messages', deep?.chatsCount || 0, 'All Time'],
+            ['Room Tasks Total', deep?.tasksCount || 0, 'All Time'],
+            ['Room Tasks Completed', deep?.completedTasks || 0, 'All Time'],
+            ['Community Profiles', core.commCount, 'All Time'],
+            ['Community Pool Messages', core.commPoolCount, 'All Time'],
+            ['Market Items Available', core.marketAvailable, 'All Time'],
+            ['Active Chat Blocks', core.commBlocksCount, 'All Time'],
+            ['Bug Reports', computed.bugsInRange, activeRangeObj.label],
+            ['Bugs Open', computed.bugStatuses.open, activeRangeObj.label],
+            ['Bugs In Progress', computed.bugStatuses['in-progress'], activeRangeObj.label],
+            ['Bugs Resolved', computed.bugStatuses.resolved, activeRangeObj.label],
+            ['Bugs Closed', computed.bugStatuses.closed, activeRangeObj.label],
+        ];
+        const csv = rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `oneroom-analytics-${range}-${format(new Date(), 'yyyy-MM-dd')}.csv`;
+        a.click();
+        URL.revokeObjectURL(url);
+    }, [computed, core, deep, range, activeRangeObj.label]);
+
+    if (coreLoading && !computed) {
+        return (
+            <div className="analytics-page animate-fade-in">
+                <div className="an-header">
+                    <div>
+                        <h1 className="page-title">
+                            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+                            Platform Analytics
+                        </h1>
+                        <p className="page-subtitle">Loading live usage, financial volume, and community health...</p>
+                    </div>
+                </div>
+                <div className="an-kpi-grid">
+                    {[1, 2, 3, 4].map(i => (
+                        <div key={i} className="an-kpi-card">
+                            <SkeletonBlock height={12} width="55%" />
+                            <SkeletonBlock height={32} width="45%" />
+                            <SkeletonBlock height={12} width="80%" />
+                        </div>
+                    ))}
+                </div>
+                <div className="an-card an-card-wide" style={{ marginBottom: 20 }}>
+                    <SkeletonBlock height={20} width="30%" />
+                    <SkeletonBlock height={180} width="100%" />
+                </div>
+                <div className="an-grid">
+                    {[1, 2, 3, 4].map(i => (
+                        <div key={i} className="an-card">
+                            <SkeletonBlock height={18} width="50%" />
+                            <SkeletonBlock height={14} width="100%" />
+                            <SkeletonBlock height={14} width="85%" />
+                            <SkeletonBlock height={14} width="70%" />
+                        </div>
+                    ))}
+                </div>
+            </div>
+        );
     }
 
-    if (!data) {
-        return <div className="empty-state"><h3>Failed to load analytics</h3></div>;
+    if (error && !computed) {
+        return (
+            <div className="analytics-page">
+                <div className="empty-state">
+                    <h3>Failed to load analytics</h3>
+                    <p>{error}</p>
+                    <button className="an-btn an-btn-primary" style={{ marginTop: 16 }} onClick={() => loadAll({ force: true })}>
+                        Retry
+                    </button>
+                </div>
+            </div>
+        );
     }
+
+    if (!computed) return null;
+
+    const showPartialBanner = meta.failedSources?.length > 0;
+    const showFallbackBanner = meta.usedFallback && !deepLoading;
 
     return (
         <div className="analytics-page animate-fade-in">
-            <div className="page-header">
-                <h1 className="page-title">
-                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
-                    Platform Analytics
-                </h1>
-                <p className="page-subtitle">Comprehensive usage, financial volume, community health, and feature adoption</p>
+            <div className="an-header">
+                <div className="an-header-left">
+                    <h1 className="page-title">
+                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+                        Platform Analytics
+                    </h1>
+                    <p className="page-subtitle">
+                        Live usage, financial volume, community health, and feature adoption
+                        {updatedLabel && (
+                            <span className="an-sync-meta">
+                                {' '}· Updated {updatedLabel}
+                                {loadTimeMs !== null ? ` (${(loadTimeMs / 1000).toFixed(1)}s)` : ''}
+                            </span>
+                        )}
+                    </p>
+                </div>
+
+                <div className="an-header-controls">
+                    <div className="an-range-group" role="tablist" aria-label="Time range">
+                        {RANGES.map(r => (
+                            <button
+                                key={r.id}
+                                role="tab"
+                                aria-selected={range === r.id}
+                                className={`an-range-btn ${range === r.id ? 'is-active' : ''}`}
+                                onClick={() => setRange(r.id)}
+                            >
+                                {r.label}
+                            </button>
+                        ))}
+                    </div>
+
+                    <button
+                        className="an-btn"
+                        onClick={handleExportCsv}
+                        disabled={!computed}
+                        title="Export snapshot as CSV"
+                    >
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                        CSV
+                    </button>
+
+                    <button
+                        className={`an-btn an-btn-primary ${refreshing || deepLoading ? 'is-busy' : ''}`}
+                        onClick={() => loadAll({ force: true })}
+                        disabled={refreshing}
+                        title="Force refresh live data from Firestore"
+                    >
+                        <svg className="an-refresh-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/></svg>
+                        {refreshing ? 'Syncing…' : deepLoading ? 'Loading details…' : 'Refresh'}
+                    </button>
+                </div>
             </div>
+
+            {error && (
+                <div className="an-banner an-banner-error">
+                    <span>Could not refresh live stats: {error}</span>
+                    <button onClick={() => loadAll({ force: true })}>Retry</button>
+                </div>
+            )}
+
+            {showFallbackBanner && (
+                <div className="an-banner an-banner-info">
+                    <span>
+                        Running in compatibility mode because <code>collectionGroup</code> rules aren’t deployed yet.
+                        Deploy the updated <code>firestore.rules</code> to cut load time to under 1 second.
+                    </span>
+                </div>
+            )}
+
+            {showPartialBanner && (
+                <div className="an-banner an-banner-warn">
+                    <span>
+                        Some metrics could not be read due to Firestore permissions: <strong>{meta.failedSources.join(', ')}</strong>.
+                    </span>
+                </div>
+            )}
 
             {/* Top KPI strip */}
             <div className="an-kpi-grid">
+                <button className="an-kpi-card an-kpi-clickable" onClick={() => navigate('/users')}>
+                    <span className="an-kpi-label">Total Users</span>
+                    <span className="an-kpi-value">{computed.usersCount.toLocaleString('en-IN')}</span>
+                    <span className="an-kpi-sub">
+                        <span className="an-kpi-pill">+{range === 'all' ? computed.new30d : computed.usersInRange}</span>
+                        {' '}{range === 'all' ? 'in last 30d' : `in ${activeRangeObj.label}`} · {computed.paidUsers} paid
+                    </span>
+                </button>
+
+                <button className="an-kpi-card an-kpi-clickable" onClick={() => navigate('/rooms')}>
+                    <span className="an-kpi-label">
+                        Room Expense Volume {range !== 'all' && deep?.expenseSamples ? `(${activeRangeObj.label})` : ''}
+                    </span>
+                    {deepLoading && !deep ? (
+                        <>
+                            <SkeletonBlock height={32} width="65%" />
+                            <SkeletonBlock height={12} width="85%" />
+                        </>
+                    ) : (
+                        <>
+                            <span className="an-kpi-value" title={formatINR(computed.expTotal)}>
+                                {formatCompactINR(computed.expTotal)}
+                            </span>
+                            <span className="an-kpi-sub">
+                                {computed.expCount.toLocaleString('en-IN')} expenses · {(deep?.paymentsCount || 0).toLocaleString('en-IN')} settlements ({formatCompactINR(deep?.paymentTotal || 0)})
+                            </span>
+                        </>
+                    )}
+                </button>
+
                 <div className="an-kpi-card">
-                    <span className="an-kpi-label">Users (7d / 30d growth)</span>
-                    <span className="an-kpi-value">{data.usersCount}</span>
-                    <span className="an-kpi-sub">+{data.new7d} last 7d · +{data.new30d} last 30d</span>
+                    <span className="an-kpi-label">
+                        Personal Finance &amp; Udhar
+                        {((deep?.personalTotal || 0) + (deep?.udharTotal || 0)) >= OUTLIER_THRESHOLD_INR && (
+                            <span className="an-outlier-pill">Outlier</span>
+                        )}
+                    </span>
+                    {deepLoading && !deep ? (
+                        <>
+                            <SkeletonBlock height={32} width="60%" />
+                            <SkeletonBlock height={12} width="85%" />
+                        </>
+                    ) : (
+                        <>
+                            <span className="an-kpi-value" title={formatINR((deep?.personalTotal || 0) + (deep?.udharTotal || 0))}>
+                                {formatCompactINR((deep?.personalTotal || 0) + (deep?.udharTotal || 0))}
+                            </span>
+                            <span className="an-kpi-sub">
+                                {(deep?.personalCount || 0).toLocaleString('en-IN')} personal · {(deep?.udharCount || 0).toLocaleString('en-IN')} udhar · {(deep?.fixedBillsCount || 0).toLocaleString('en-IN')} bills
+                            </span>
+                        </>
+                    )}
                 </div>
-                <div className="an-kpi-card">
-                    <span className="an-kpi-label">Room Expense Volume</span>
-                    <span className="an-kpi-value">₹{data.roomExpenseTotal.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</span>
-                    <span className="an-kpi-sub">{data.expensesCount} expenses · {data.paymentsCount} settlements (₹{data.paymentTotal.toLocaleString('en-IN', { maximumFractionDigits: 0 })})</span>
-                </div>
-                <div className="an-kpi-card">
-                    <span className="an-kpi-label">Personal Finance & Udhar</span>
-                    <span className="an-kpi-value">₹{(data.personalTotal + data.udharTotal).toLocaleString('en-IN', { maximumFractionDigits: 0 })}</span>
-                    <span className="an-kpi-sub">{data.personalCount} personal · {data.udharCount} udhar · {data.fixedBillsCount} bills</span>
-                </div>
+
                 <div className="an-kpi-card">
                     <span className="an-kpi-label">Engagement</span>
-                    <span className="an-kpi-value">{data.chatsCount + data.tasksCount}</span>
-                    <span className="an-kpi-sub">{data.chatsCount} room chats · {data.tasksCount} tasks ({data.completedTasks} done)</span>
+                    {deepLoading && !deep ? (
+                        <>
+                            <SkeletonBlock height={32} width="50%" />
+                            <SkeletonBlock height={12} width="85%" />
+                        </>
+                    ) : (
+                        <>
+                            <span className="an-kpi-value">
+                                {((deep?.chatsCount || 0) + (deep?.tasksCount || 0)).toLocaleString('en-IN')}
+                            </span>
+                            <span className="an-kpi-sub">
+                                {(deep?.chatsCount || 0).toLocaleString('en-IN')} chats · {(deep?.tasksCount || 0).toLocaleString('en-IN')} tasks ({deep?.completedTasks || 0} done)
+                            </span>
+                        </>
+                    )}
                 </div>
             </div>
 
-            <div className="an-grid">
-                {/* User & Subscription Breakdown */}
+            {/* Dynamic Growth Chart */}
+            <GrowthTrendChart buckets={computed.trendBuckets} rangeLabel={activeRangeObj.label} />
+
+            {/* Detailed Breakdowns */}
+            <div className="an-grid" style={{ marginTop: 20 }}>
                 <div className="an-card">
-                    <h3>Subscription Tiers & Retention</h3>
+                    <div className="an-card-header-row">
+                        <h3>Subscription Tiers &amp; Retention</h3>
+                        <button className="an-link-btn" onClick={() => navigate('/users')}>View users →</button>
+                    </div>
                     <div className="an-bars">
-                        <MetricBar label="Free Plan" value={data.tiers.free} total={data.usersCount} color="#64748b" />
-                        <MetricBar label="Standard Plan" value={data.tiers.standard} total={data.usersCount} color="#f59e0b" />
-                        <MetricBar label="Plus Plan" value={data.tiers.plus} total={data.usersCount} color="#8b5cf6" />
-                        <MetricBar label="Active in Rooms" value={data.activeUsers} total={data.usersCount} color="#10b981" />
+                        <MetricBar label="Free Plan" value={computed.tiers.free} total={computed.usersCount} color="#64748b" />
+                        <MetricBar label="Standard Plan" value={computed.tiers.standard} total={computed.usersCount} color="#f59e0b" />
+                        <MetricBar label="Plus Plan" value={computed.tiers.plus} total={computed.usersCount} color="#8b5cf6" />
+                        <MetricBar label="Active in Rooms" value={computed.activeUsers} total={computed.usersCount} color="#10b981" />
                     </div>
                 </div>
 
-                {/* Rooms & Trips */}
                 <div className="an-card">
-                    <h3>Rooms & Trips ({data.roomsCount} total · avg {data.avgMembers} members)</h3>
-                    <div className="an-bars">
-                        <MetricBar label="Regular Rooms" value={data.regularRooms} total={data.roomsCount} color="#06b6d4" />
-                        <MetricBar label="Trips" value={data.trips} total={data.roomsCount} color="#8b5cf6" />
-                        <MetricBar label="Tasks Completed" value={data.completedTasks} total={data.tasksCount} color="#10b981" />
+                    <div className="an-card-header-row">
+                        <h3>Rooms &amp; Trips ({computed.roomsCount} total · avg {computed.avgMembers} members)</h3>
+                        <button className="an-link-btn" onClick={() => navigate('/rooms')}>View rooms →</button>
                     </div>
-                </div>
-
-                {/* Top Expense Categories */}
-                <div className="an-card">
-                    <h3>Top Room Expense Categories</h3>
                     <div className="an-bars">
-                        {data.expenseCategories.length === 0 ? (
-                            <p className="an-empty">No expense data yet</p>
+                        <MetricBar label="Regular Rooms" value={computed.regularRooms} total={computed.roomsCount} color="#06b6d4" />
+                        <MetricBar label="Trips" value={computed.trips} total={computed.roomsCount} color="#8b5cf6" />
+                        {deepLoading && !deep ? (
+                            <SkeletonBlock height={28} width="100%" />
                         ) : (
-                            data.expenseCategories.map(([cat, count]) => (
-                                <MetricBar key={cat} label={cat} value={count} total={data.expensesCount} color="#818cf8" />
+                            <MetricBar label="Tasks Completed" value={deep?.completedTasks || 0} total={deep?.tasksCount || 0} color="#10b981" />
+                        )}
+                    </div>
+                    <p className="an-footnote">
+                        +{computed.roomsInRange} created in {activeRangeObj.label} ({computed.tripsInRange} trip{computed.tripsInRange === 1 ? '' : 's'})
+                    </p>
+                </div>
+
+                <div className="an-card">
+                    <div className="an-card-header-row">
+                        <h3>Top Room Expense Categories {range !== 'all' && deep?.expenseSamples ? `(${activeRangeObj.label})` : ''}</h3>
+                    </div>
+                    <div className="an-bars">
+                        {deepLoading && !deep ? (
+                            <>
+                                <SkeletonBlock height={22} width="100%" />
+                                <SkeletonBlock height={22} width="90%" />
+                                <SkeletonBlock height={22} width="75%" />
+                                <SkeletonBlock height={22} width="60%" />
+                            </>
+                        ) : computed.expenseCategories.length === 0 ? (
+                            <p className="an-empty">No expense data in this range</p>
+                        ) : (
+                            computed.expenseCategories.map(([cat, cnt], idx) => (
+                                <MetricBar
+                                    key={cat}
+                                    label={cat}
+                                    value={cnt}
+                                    total={computed.expCount}
+                                    color={CATEGORY_COLORS[idx % CATEGORY_COLORS.length]}
+                                />
                             ))
                         )}
                     </div>
                 </div>
 
-                {/* Community Health */}
                 <div className="an-card">
-                    <h3>Community ({data.commCount} profiles · {data.commPoolCount} pool msgs)</h3>
-                    <div className="an-bars">
-                        <MetricBar label="Members (user)" value={data.commRoles.user} total={data.commCount} color="#818cf8" />
-                        <MetricBar label="Moderators" value={data.commRoles.moderator} total={data.commCount} color="#10b981" />
-                        <MetricBar label="Admins / Creators" value={data.commRoles.admin + data.commRoles.creator} total={data.commCount} color="#f59e0b" />
-                        <MetricBar label="Market Available" value={data.marketAvailable} total={data.commMarketCount} color="#06b6d4" />
+                    <div className="an-card-header-row">
+                        <h3>Community ({core.commCount} profiles · {core.commPoolCount.toLocaleString('en-IN')} pool msgs)</h3>
+                        <button className="an-link-btn" onClick={() => navigate('/community')}>View community →</button>
                     </div>
-                    <p className="an-footnote">Active chat blocks: {data.commBlocksCount} · Gender split: {data.commGenders.male}M / {data.commGenders.female}F / {data.commGenders.other + data.commGenders.unspecified} other</p>
+                    <div className="an-bars">
+                        <MetricBar label="Members (user)" value={core.commRoles.user} total={core.commCount} color="#818cf8" />
+                        <MetricBar label="Moderators" value={core.commRoles.moderator} total={core.commCount} color="#10b981" />
+                        <MetricBar label="Admins / Creators" value={core.commRoles.admin + core.commRoles.creator} total={core.commCount} color="#f59e0b" />
+                        <MetricBar label="Market Available" value={core.marketAvailable} total={core.commMarketCount} color="#06b6d4" />
+                    </div>
+                    <p className="an-footnote">
+                        Active chat blocks: {core.commBlocksCount} · Gender split: {core.commGenders.male}M / {core.commGenders.female}F / {core.commGenders.other + core.commGenders.unspecified} other
+                    </p>
                 </div>
 
-                {/* Bug Reports Breakdown */}
                 <div className="an-card">
-                    <h3>Bug Tracker Health ({data.bugsCount} reports)</h3>
-                    <div className="an-bars">
-                        <MetricBar label="Open" value={data.bugStatuses.open} total={data.bugsCount} color="#f87171" />
-                        <MetricBar label="In Progress" value={data.bugStatuses['in-progress']} total={data.bugsCount} color="#fbbf24" />
-                        <MetricBar label="Resolved" value={data.bugStatuses.resolved} total={data.bugsCount} color="#34d399" />
-                        <MetricBar label="Closed" value={data.bugStatuses.closed} total={data.bugsCount} color="#94a3b8" />
+                    <div className="an-card-header-row">
+                        <h3>Bug Tracker Health ({computed.bugsInRange} in {activeRangeObj.label})</h3>
+                        <button className="an-link-btn" onClick={() => navigate('/bugs')}>View bugs →</button>
                     </div>
+                    <div className="an-bars">
+                        <MetricBar label="Open" value={computed.bugStatuses.open} total={computed.bugsInRange} color="#f87171" />
+                        <MetricBar label="In Progress" value={computed.bugStatuses['in-progress']} total={computed.bugsInRange} color="#fbbf24" />
+                        <MetricBar label="Resolved" value={computed.bugStatuses.resolved} total={computed.bugsInRange} color="#34d399" />
+                        <MetricBar label="Closed" value={computed.bugStatuses.closed} total={computed.bugsInRange} color="#94a3b8" />
+                    </div>
+                    <p className="an-footnote">
+                        Resolution rate: <strong>{computed.resolvedRate}%</strong> · All-time reports: {computed.bugsTotal}
+                    </p>
+                </div>
+
+                {/* Largest Personal Finance & Udhar Entries (Outlier Inspector) */}
+                <div className="an-card an-card-full">
+                    <div className="an-card-header-row">
+                        <div>
+                            <h3>Largest Personal Finance &amp; Udhar Entries</h3>
+                            <p className="an-card-desc">
+                                Read-only outlier check to spot unrealistic amounts (flagged above ₹1 Cr). Copy the Firestore path to inspect or delete in Firebase Console.
+                            </p>
+                        </div>
+                    </div>
+
+                    {deepLoading && !deep ? (
+                        <div className="an-bars">
+                            <SkeletonBlock height={44} width="100%" />
+                            <SkeletonBlock height={44} width="100%" />
+                            <SkeletonBlock height={44} width="100%" />
+                        </div>
+                    ) : !deep?.topPersonalFinance || deep.topPersonalFinance.length === 0 ? (
+                        <p className="an-empty">No personal expense or udhar entries found.</p>
+                    ) : (
+                        <div className="an-outlier-list">
+                            {deep.topPersonalFinance.map(item => {
+                                const isOutlier = item.amount >= OUTLIER_THRESHOLD_INR;
+                                const owner = outlierUsers[item.userId];
+                                return (
+                                    <div key={item.path} className={`an-outlier-row ${isOutlier ? 'is-flagged' : ''}`}>
+                                        <div className="an-outlier-main">
+                                            <div className="an-outlier-top">
+                                                <span className={`an-source-badge ${item.source === 'udhar_transactions' ? 'is-udhar' : ''}`}>
+                                                    {item.label}
+                                                </span>
+                                                <span className="an-outlier-title">{item.title}</span>
+                                                {isOutlier && <span className="an-outlier-pill">Suspicious</span>}
+                                            </div>
+                                            <div className="an-outlier-meta">
+                                                <button
+                                                    type="button"
+                                                    className="an-outlier-user"
+                                                    onClick={() => item.userId && navigate(`/users/${item.userId}`)}
+                                                >
+                                                    {owner ? `${owner.name} (${owner.contact})` : item.userId || 'Unknown user'}
+                                                </button>
+                                                <span className="an-sep">·</span>
+                                                <span>{item.meta}</span>
+                                                {item.createdAt && (
+                                                    <>
+                                                        <span className="an-sep">·</span>
+                                                        <span>{format(new Date(item.createdAt), 'MMM d, yyyy')}</span>
+                                                    </>
+                                                )}
+                                            </div>
+                                            <code className="an-outlier-path">{item.path}</code>
+                                        </div>
+
+                                        <div className="an-outlier-right">
+                                            <span className="an-outlier-amount" title={formatINR(item.amount)}>
+                                                {formatCompactINR(item.amount)}
+                                            </span>
+                                            <button
+                                                type="button"
+                                                className="an-btn an-btn-sm"
+                                                onClick={() => handleCopyPath(item.path)}
+                                            >
+                                                {copiedPath === item.path ? 'Copied!' : 'Copy path'}
+                                            </button>
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    )}
                 </div>
             </div>
         </div>

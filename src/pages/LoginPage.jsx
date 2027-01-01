@@ -1,49 +1,175 @@
-import { useState } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { signInWithEmailAndPassword, signOut } from 'firebase/auth';
 import { auth } from '../config/firebase';
-import { checkIsPanelAdmin } from '../hooks/useAuth';
-import { useNavigate } from 'react-router-dom';
+import { checkIsPanelAdmin, isAllowedAdminEmail } from '../hooks/useAuth';
+import { clearAllAdminCaches } from '../utils/adminCache';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import './LoginPage.css';
 
+const ATTEMPTS_KEY = 'oneroom_admin_login_guard';
+const MAX_ATTEMPTS = 5;
+const LOCKOUT_STEPS_SEC = [60, 120, 300, 900]; // 1m, 2m, 5m, 15m
+
+function readGuard() {
+    try {
+        const raw = sessionStorage.getItem(ATTEMPTS_KEY);
+        if (!raw) return { fails: 0, lockLevel: 0, lockedUntil: 0 };
+        const parsed = JSON.parse(raw);
+        return {
+            fails: Number(parsed?.fails || 0),
+            lockLevel: Number(parsed?.lockLevel || 0),
+            lockedUntil: Number(parsed?.lockedUntil || 0),
+        };
+    } catch {
+        return { fails: 0, lockLevel: 0, lockedUntil: 0 };
+    }
+}
+
+function writeGuard(guard) {
+    try {
+        sessionStorage.setItem(ATTEMPTS_KEY, JSON.stringify(guard));
+    } catch {
+        // Ignore storage errors
+    }
+}
+
+function clearGuard() {
+    try {
+        sessionStorage.removeItem(ATTEMPTS_KEY);
+    } catch {
+        // Ignore storage errors
+    }
+}
+
+function recordFailure() {
+    const cur = readGuard();
+    const nextFails = cur.fails + 1;
+    if (nextFails >= MAX_ATTEMPTS) {
+        const idx = Math.min(cur.lockLevel, LOCKOUT_STEPS_SEC.length - 1);
+        const waitMs = LOCKOUT_STEPS_SEC[idx] * 1000;
+        const next = {
+            fails: 0,
+            lockLevel: cur.lockLevel + 1,
+            lockedUntil: Date.now() + waitMs,
+        };
+        writeGuard(next);
+        return next.lockedUntil;
+    }
+    writeGuard({ ...cur, fails: nextFails });
+    return 0;
+}
+
 export default function LoginPage() {
+    const [searchParams] = useSearchParams();
+    const reason = searchParams.get('reason');
+    const navigate = useNavigate();
+
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
     const [error, setError] = useState('');
     const [loading, setLoading] = useState(false);
     const [showPassword, setShowPassword] = useState(false);
-    const navigate = useNavigate();
+    const [lockRemaining, setLockRemaining] = useState(() => {
+        const g = readGuard();
+        return g.lockedUntil > Date.now() ? Math.ceil((g.lockedUntil - Date.now()) / 1000) : 0;
+    });
+    const submittingRef = useRef(false);
+
+    useEffect(() => {
+        if (lockRemaining <= 0) return;
+        const timer = setInterval(() => {
+            const g = readGuard();
+            const left = g.lockedUntil > Date.now() ? Math.ceil((g.lockedUntil - Date.now()) / 1000) : 0;
+            setLockRemaining(left);
+        }, 1000);
+        return () => clearInterval(timer);
+    }, [lockRemaining]);
+
+    const formatCountdown = (sec) => {
+        const m = Math.floor(sec / 60);
+        const s = sec % 60;
+        return m > 0 ? `${m}m ${String(s).padStart(2, '0')}s` : `${s}s`;
+    };
 
     const handleSubmit = async (e) => {
         e.preventDefault();
+        if (submittingRef.current) return;
+
+        const guard = readGuard();
+        if (guard.lockedUntil > Date.now()) {
+            const left = Math.ceil((guard.lockedUntil - Date.now()) / 1000);
+            setLockRemaining(left);
+            setError(`Too many failed attempts. Try again in ${formatCountdown(left)}.`);
+            return;
+        }
+
+        const normalizedEmail = email.trim().toLowerCase();
         setError('');
+
+        // Basic validation & single-account gate BEFORE hitting Firebase Auth
+        // Returns a generic error message to prevent account enumeration.
+        if (!normalizedEmail || !password) {
+            setError('Please enter your admin email and password.');
+            return;
+        }
+
+        if (!isAllowedAdminEmail(normalizedEmail)) {
+            const lockedUntil = recordFailure();
+            if (lockedUntil > Date.now()) {
+                const left = Math.ceil((lockedUntil - Date.now()) / 1000);
+                setLockRemaining(left);
+                setError(`Too many failed attempts. Try again in ${formatCountdown(left)}.`);
+            } else {
+                setError('Invalid credentials. Access denied.');
+            }
+            setPassword('');
+            return;
+        }
+
+        submittingRef.current = true;
         setLoading(true);
 
         try {
-            const cred = await signInWithEmailAndPassword(auth, email, password);
+            const cred = await signInWithEmailAndPassword(auth, normalizedEmail, password);
 
-            // SECURITY: Only panel admins can access this panel
-            const allowed = await checkIsPanelAdmin(cred.user);
-            if (!allowed) {
-                await signOut(auth);
-                setError('Access denied. Only authorized One Room admins can access this panel.');
-                setLoading(false);
+            // Double-check email + password provider post-auth
+            if (!checkIsPanelAdmin(cred.user)) {
+                clearAllAdminCaches();
+                await signOut(auth).catch(() => {});
+                recordFailure();
+                setError('Invalid credentials. Access denied.');
+                setPassword('');
                 return;
             }
 
-            navigate('/');
+            clearGuard();
+            navigate('/', { replace: true });
         } catch (err) {
-            const messages = {
-                'auth/user-not-found': 'No admin account found with this email',
-                'auth/wrong-password': 'Incorrect password',
-                'auth/invalid-email': 'Invalid email address',
-                'auth/too-many-requests': 'Too many attempts. Try again later',
-                'auth/invalid-credential': 'Invalid email or password',
-            };
-            setError(messages[err.code] || 'Authentication failed. Please try again.');
+            if (err?.code === 'auth/too-many-requests') {
+                const nextLock = Date.now() + 5 * 60 * 1000;
+                writeGuard({ fails: 0, lockLevel: 2, lockedUntil: nextLock });
+                setLockRemaining(300);
+                setError('Account temporarily locked by security policy. Try again in 5m 00s.');
+            } else if (err?.code === 'auth/network-request-failed') {
+                setError('Network error. Check your connection and try again.');
+            } else {
+                const lockedUntil = recordFailure();
+                if (lockedUntil > Date.now()) {
+                    const left = Math.ceil((lockedUntil - Date.now()) / 1000);
+                    setLockRemaining(left);
+                    setError(`Too many failed attempts. Try again in ${formatCountdown(left)}.`);
+                } else {
+                    setError('Invalid credentials. Access denied.');
+                }
+            }
+            setPassword('');
         } finally {
+            submittingRef.current = false;
             setLoading(false);
         }
     };
+
+    const isLocked = lockRemaining > 0;
 
     return (
         <div className="login-page">
@@ -65,19 +191,26 @@ export default function LoginPage() {
                     </div>
                 </div>
 
-                <h1 className="login-title">Bug Tracker</h1>
-                <p className="login-desc">One Room Admin Dashboard</p>
+                <h1 className="login-title">One Room Admin</h1>
+                <p className="login-desc">Restricted Administrator Portal</p>
+
+                {reason === 'timeout' && !error && (
+                    <div className="login-notice animate-fade-in" role="status">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                        <span>Session locked due to inactivity. Please sign in again.</span>
+                    </div>
+                )}
 
                 {error && (
-                    <div className="login-error animate-fade-in">
+                    <div className="login-error animate-fade-in" role="alert">
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
                         <span>{error}</span>
                     </div>
                 )}
 
-                <form onSubmit={handleSubmit} className="login-form">
+                <form onSubmit={handleSubmit} className="login-form" autoComplete="on" noValidate>
                     <div className="login-field">
-                        <label htmlFor="login-email">Email</label>
+                        <label htmlFor="login-email">Admin Email</label>
                         <div className="login-input-wrap">
                             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
                                 <rect x="2" y="4" width="20" height="16" rx="2"/>
@@ -86,9 +219,14 @@ export default function LoginPage() {
                             <input
                                 id="login-email"
                                 type="email"
-                                placeholder="admin@oneroom.app"
+                                placeholder="Enter admin email"
                                 value={email}
                                 onChange={(e) => setEmail(e.target.value)}
+                                autoComplete="username"
+                                autoCapitalize="none"
+                                spellCheck={false}
+                                maxLength={128}
+                                disabled={loading || isLocked}
                                 required
                                 autoFocus
                             />
@@ -105,15 +243,19 @@ export default function LoginPage() {
                             <input
                                 id="login-password"
                                 type={showPassword ? 'text' : 'password'}
-                                placeholder="••••••••"
+                                placeholder="Enter password"
                                 value={password}
                                 onChange={(e) => setPassword(e.target.value)}
+                                autoComplete="current-password"
+                                maxLength={128}
+                                disabled={loading || isLocked}
                                 required
                             />
                             <button
                                 type="button"
                                 className="login-toggle-pw"
                                 onClick={() => setShowPassword(!showPassword)}
+                                aria-label={showPassword ? 'Hide password' : 'Show password'}
                                 tabIndex={-1}
                             >
                                 {showPassword ? (
@@ -125,9 +267,11 @@ export default function LoginPage() {
                         </div>
                     </div>
 
-                    <button type="submit" className="login-btn" disabled={loading}>
+                    <button type="submit" className="login-btn" disabled={loading || isLocked}>
                         {loading ? (
                             <span className="login-spinner" />
+                        ) : isLocked ? (
+                            `Locked (${formatCountdown(lockRemaining)})`
                         ) : (
                             <>
                                 Sign In
@@ -140,8 +284,13 @@ export default function LoginPage() {
                     </button>
                 </form>
 
+                <div className="login-security-badge">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                    <span>Single-account access · Auto-lock after 30m idle</span>
+                </div>
+
                 <p className="login-footer-text">
-                    Protected admin area · Only authorized users
+                    No sign-up or self-service recovery · Authorized access only
                 </p>
             </div>
         </div>

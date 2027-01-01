@@ -20,11 +20,11 @@ import {
     countSubcollectionAcrossDocs,
     fetchSubcollectionAcrossDocsWithStatus,
 } from '../utils/firestoreBatch';
+import { getCachedUsers, getCachedRooms } from '../utils/dataLoaders';
 import './AnalyticsPage.css';
 
-const CACHE_KEY = 'oneroom_analytics_cache_v3';
+const CACHE_KEY = 'oneroom_analytics_cache_v4';
 const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
-const OUTLIER_THRESHOLD_INR = 10_000_000; // ₹1 Cr
 
 const RANGES = [
     { id: '7d', label: '7D', days: 7 },
@@ -342,48 +342,30 @@ async function fetchDeepAnalytics(roomIds, userIds) {
     let usedFallback = false;
     const failedSources = [];
 
-    const normalizeOutlier = (subcol, label, id, data, parentId, path) => ({
-        id,
-        source: subcol,
-        label,
-        userId: parentId || data?.userId || '',
-        amount: Number(data?.amount || 0),
-        title:
-            subcol === 'udhar_transactions'
-                ? (data?.personName || data?.notes || 'Udhar entry')
-                : (data?.description || data?.notes || 'Personal expense'),
-        meta:
-            subcol === 'udhar_transactions'
-                ? `${data?.type || 'GIVEN'} · ${data?.status || 'PENDING'}`
-                : `${data?.category || 'Other'} · ${data?.paymentMode || 'Cash'}`,
-        createdAt: toMillis(data?.date || data?.createdAt),
-        path: path || `users/${parentId || data?.userId || 'unknown'}/${subcol}/${id}`,
-    });
-
-    // Single collectionGroup read computes count, sum, AND top 5 outliers in one pass
-    // (avoids runAggregationQuery 400 errors and duplicate outlier reads).
-    const runAmountCollection = async (label, parentCol, parentIds, subcol, collectOutliers = false) => {
+    // Single collectionGroup read computes count, sum, and compact activity tuples
+    // (0 PII cached — only [timestampMs, userId, roomId, amount])
+    const runAmountCollection = async (label, parentCol, parentIds, subcol, trackEvents = false) => {
         const summarize = (entries) => {
             let total = 0;
-            entries.forEach(item => { total += Number(item.data?.amount || 0); });
-            const outliers = collectOutliers
-                ? entries
-                    .map(item => normalizeOutlier(subcol, label, item.id, item.data, item.parentId, item.path))
-                    .filter(o => o.amount > 0)
-                    .sort((a, b) => b.amount - a.amount)
-                    .slice(0, 5)
-                : [];
-            return { count: entries.length, total, outliers };
+            const events = [];
+            entries.forEach(({ parentId, data }) => {
+                const amt = Number(data?.amount || 0);
+                total += amt;
+                if (trackEvents) {
+                    const uid = data?.payerId || data?.paidBy || '';
+                    const rid = parentId || data?.roomId || '';
+                    if (uid || rid) events.push([toMillis(data?.createdAt), uid, rid, amt]);
+                }
+            });
+            return { count: entries.length, total, events };
         };
 
         try {
             const snap = await getDocs(collectionGroup(db, subcol));
             return summarize(
                 snap.docs.map(d => ({
-                    id: d.id,
-                    data: d.data(),
                     parentId: d.ref.parent?.parent?.id || '',
-                    path: d.ref.path,
+                    data: d.data(),
                 }))
             );
         } catch (err) {
@@ -393,17 +375,10 @@ async function fetchDeepAnalytics(roomIds, userIds) {
                 if (res.failed > 0 && res.failed === parentIds.length) {
                     failedSources.push(label);
                 }
-                return summarize(
-                    res.docs.map(({ parentId, id, data }) => ({
-                        id,
-                        data,
-                        parentId,
-                        path: `${parentCol}/${parentId}/${subcol}/${id}`,
-                    }))
-                );
+                return summarize(res.docs.map(({ parentId, data }) => ({ parentId, data })));
             }
             failedSources.push(label);
-            return { count: 0, total: 0, outliers: [] };
+            return { count: 0, total: 0, events: [] };
         }
     };
 
@@ -429,11 +404,15 @@ async function fetchDeepAnalytics(roomIds, userIds) {
         try {
             const snap = await getDocs(collectionGroup(db, 'tasks'));
             let completed = 0;
+            const events = [];
             snap.docs.forEach(d => {
                 const data = d.data();
                 if (data.isCompleted || data.status === 'completed') completed++;
+                const uid = data?.createdBy || '';
+                const rid = d.ref.parent?.parent?.id || data?.roomId || '';
+                if (uid || rid) events.push([toMillis(data?.createdAt), uid, rid]);
             });
-            return { total: snap.size, completed };
+            return { total: snap.size, completed, events };
         } catch (err) {
             if (isPermissionError(err)) {
                 usedFallback = true;
@@ -442,13 +421,16 @@ async function fetchDeepAnalytics(roomIds, userIds) {
                     failedSources.push('Tasks');
                 }
                 let completed = 0;
-                res.docs.forEach(({ data }) => {
+                const events = [];
+                res.docs.forEach(({ parentId, data }) => {
                     if (data.isCompleted || data.status === 'completed') completed++;
+                    const uid = data?.createdBy || '';
+                    if (uid || parentId) events.push([toMillis(data?.createdAt), uid, parentId || '']);
                 });
-                return { total: res.docs.length, completed };
+                return { total: res.docs.length, completed, events };
             }
             failedSources.push('Tasks');
-            return { total: 0, completed: 0 };
+            return { total: 0, completed: 0, events: [] };
         }
     };
 
@@ -464,7 +446,13 @@ async function fetchDeepAnalytics(roomIds, userIds) {
                 totalAmount += amt;
                 const cat = e.category || 'Other';
                 categories[cat] = (categories[cat] || 0) + 1;
-                items.push([toMillis(e.createdAt), amt, cat]);
+                items.push([
+                    toMillis(e.createdAt),
+                    amt,
+                    cat,
+                    e.paidBy || '',
+                    d.ref.parent?.parent?.id || e.roomId || '',
+                ]);
             });
             return { count: snap.size, total: totalAmount, categories, items };
         } catch (err) {
@@ -477,12 +465,18 @@ async function fetchDeepAnalytics(roomIds, userIds) {
                 let totalAmount = 0;
                 const categories = {};
                 const items = [];
-                res.docs.forEach(({ data: e }) => {
+                res.docs.forEach(({ parentId, data: e }) => {
                     const amt = Number(e.amount || 0);
                     totalAmount += amt;
                     const cat = e.category || 'Other';
                     categories[cat] = (categories[cat] || 0) + 1;
-                    items.push([toMillis(e.createdAt), amt, cat]);
+                    items.push([
+                        toMillis(e.createdAt),
+                        amt,
+                        cat,
+                        e.paidBy || '',
+                        parentId || e.roomId || '',
+                    ]);
                 });
                 return { count: res.docs.length, total: totalAmount, categories, items };
             }
@@ -502,25 +496,22 @@ async function fetchDeepAnalytics(roomIds, userIds) {
     ] = await Promise.all([
         runExpenses(),
         runTasks(),
-        runAmountCollection('Settlements', 'rooms', roomIds, 'payments', false),
+        runAmountCollection('Settlements', 'rooms', roomIds, 'payments', true),
         runCount('Room Chats', 'rooms', roomIds, 'chats'),
-        runAmountCollection('Personal Expense', 'users', userIds, 'personal_expenses', true),
-        runAmountCollection('Udhar', 'users', userIds, 'udhar_transactions', true),
+        runAmountCollection('Personal Expense', 'users', userIds, 'personal_expenses', false),
+        runAmountCollection('Udhar', 'users', userIds, 'udhar_transactions', false),
         runCount('Fixed Bills', 'users', userIds, 'fixed_bills'),
     ]);
-
-    const topPersonalFinance = [...personal.outliers, ...udhar.outliers]
-        .filter(item => item.amount > 0)
-        .sort((a, b) => b.amount - a.amount)
-        .slice(0, 6);
 
     return {
         deep: {
             expensesCount: expenses.count,
             roomExpenseTotal: expenses.total,
             expenseCategories: expenses.categories,
-            // Compact array [timestampMs, amount, category] for dynamic range filtering
+            // Compact tuples [ts, amt, cat, userId, roomId] — zero PII in localStorage
             expenseSamples: expenses.items.length <= 4000 ? expenses.items : null,
+            paymentSamples: payments.events.length <= 4000 ? payments.events : null,
+            taskSamples: tasks.events.length <= 4000 ? tasks.events : null,
             paymentsCount: payments.count,
             paymentTotal: payments.total,
             tasksCount: tasks.total,
@@ -531,7 +522,6 @@ async function fetchDeepAnalytics(roomIds, userIds) {
             udharCount: udhar.count,
             udharTotal: udhar.total,
             fixedBillsCount,
-            topPersonalFinance,
         },
         meta: {
             usedFallback,
@@ -556,8 +546,7 @@ export default function AnalyticsPage() {
     const [error, setError] = useState(null);
     const [range, setRange] = useState('30d');
     const [tick, setTick] = useState(0);
-    const [outlierUsers, setOutlierUsers] = useState({});
-    const [copiedPath, setCopiedPath] = useState(null);
+    const [nameDirectory, setNameDirectory] = useState({ users: {}, rooms: {} });
 
     const mountedRef = useRef(true);
     const reqIdRef = useRef(0);
@@ -645,46 +634,6 @@ export default function AnalyticsPage() {
         return () => clearTimeout(timer);
     }, [initialCache, loadAll]);
 
-    // Resolve displayName/email ONLY in memory for top outlier UIDs (never cached in localStorage)
-    useEffect(() => {
-        const items = deep?.topPersonalFinance || [];
-        const missingUids = [...new Set(items.map(i => i.userId).filter(uid => uid && !outlierUsers[uid]))];
-        if (missingUids.length === 0) return;
-
-        let cancelled = false;
-        Promise.all(
-            missingUids.map(async uid => {
-                try {
-                    const snap = await getDoc(doc(db, 'users', uid));
-                    if (!snap.exists()) return [uid, { name: 'Deleted/Unknown user', contact: uid }];
-                    const d = snap.data();
-                    return [uid, { name: d.displayName || 'Unnamed user', contact: d.email || d.phoneNumber || uid }];
-                } catch {
-                    return [uid, { name: 'User', contact: uid }];
-                }
-            })
-        ).then(entries => {
-            if (cancelled) return;
-            setOutlierUsers(prev => {
-                const next = { ...prev };
-                entries.forEach(([uid, info]) => { next[uid] = info; });
-                return next;
-            });
-        });
-
-        return () => { cancelled = true; };
-    }, [deep?.topPersonalFinance, outlierUsers]);
-
-    const handleCopyPath = useCallback(async (path) => {
-        try {
-            await navigator.clipboard.writeText(path);
-            setCopiedPath(path);
-            setTimeout(() => setCopiedPath(prev => (prev === path ? null : prev)), 2000);
-        } catch {
-            // Clipboard unavailable
-        }
-    }, []);
-
     const activeRangeObj = RANGES.find(r => r.id === range) || RANGES[1];
 
     const computed = useMemo(() => {
@@ -751,6 +700,45 @@ export default function AnalyticsPage() {
             range
         );
 
+        // Compute Most Active Users & Most Active Rooms dynamically for the selected range
+        const userStats = new Map();
+        const roomStats = new Map();
+        const bump = (map, id, field, amt = 0) => {
+            if (!id) return;
+            let row = map.get(id);
+            if (!row) {
+                row = { id, total: 0, expenses: 0, payments: 0, tasks: 0, volume: 0 };
+                map.set(id, row);
+            }
+            row.total++;
+            row[field]++;
+            row.volume += Number(amt || 0);
+        };
+
+        (deep?.expenseSamples || []).forEach(([t, amt, _cat, uid, rid]) => {
+            void _cat;
+            if (!inRange(t)) return;
+            bump(userStats, uid, 'expenses', amt);
+            bump(roomStats, rid, 'expenses', amt);
+        });
+        (deep?.paymentSamples || []).forEach(([t, uid, rid, amt]) => {
+            if (!inRange(t)) return;
+            bump(userStats, uid, 'payments', amt);
+            bump(roomStats, rid, 'payments', amt);
+        });
+        (deep?.taskSamples || []).forEach(([t, uid, rid]) => {
+            if (!inRange(t)) return;
+            bump(userStats, uid, 'tasks', 0);
+            bump(roomStats, rid, 'tasks', 0);
+        });
+
+        const topUsers = [...userStats.values()]
+            .sort((a, b) => b.total - a.total || b.volume - a.volume)
+            .slice(0, 5);
+        const topRooms = [...roomStats.values()]
+            .sort((a, b) => b.total - a.total || b.volume - a.volume)
+            .slice(0, 5);
+
         return {
             usersCount,
             usersInRange,
@@ -773,8 +761,76 @@ export default function AnalyticsPage() {
             expTotal,
             expenseCategories,
             trendBuckets,
+            topUsers,
+            topRooms,
         };
     }, [core, deep, range, activeRangeObj.days]);
+
+    // Resolve display names ONLY in memory for top 5 users & rooms (never cached in localStorage)
+    useEffect(() => {
+        if (!computed) return;
+        const cachedUsers = getCachedUsers()?.data || [];
+        const cachedRooms = getCachedRooms()?.data || [];
+        const cachedUserMap = Object.fromEntries(
+            cachedUsers.map(u => [u.id, u.displayName || u.email || u.phoneNumber || 'User'])
+        );
+        const cachedRoomMap = Object.fromEntries(
+            cachedRooms.map(r => [r.id, r.name || 'Unnamed Room'])
+        );
+
+        const missingUids = computed.topUsers
+            .map(u => u.id)
+            .filter(id => id && !nameDirectory.users[id]);
+        const missingRids = computed.topRooms
+            .map(r => r.id)
+            .filter(id => id && !nameDirectory.rooms[id]);
+
+        if (missingUids.length === 0 && missingRids.length === 0) return;
+
+        let cancelled = false;
+        const resolve = async () => {
+            const nextUsers = {};
+            const nextRooms = {};
+            await Promise.all([
+                ...missingUids.map(async uid => {
+                    if (cachedUserMap[uid]) {
+                        nextUsers[uid] = cachedUserMap[uid];
+                        return;
+                    }
+                    try {
+                        const snap = await getDoc(doc(db, 'users', uid));
+                        if (snap.exists()) {
+                            const d = snap.data();
+                            nextUsers[uid] = d.displayName || d.email || d.phoneNumber || 'User';
+                        } else {
+                            nextUsers[uid] = 'Deleted user';
+                        }
+                    } catch {
+                        nextUsers[uid] = uid.slice(0, 8);
+                    }
+                }),
+                ...missingRids.map(async rid => {
+                    if (cachedRoomMap[rid]) {
+                        nextRooms[rid] = cachedRoomMap[rid];
+                        return;
+                    }
+                    try {
+                        const snap = await getDoc(doc(db, 'rooms', rid));
+                        nextRooms[rid] = snap.exists() ? (snap.data().name || 'Unnamed Room') : 'Deleted room';
+                    } catch {
+                        nextRooms[rid] = rid.slice(0, 8);
+                    }
+                }),
+            ]);
+            if (cancelled) return;
+            setNameDirectory(prev => ({
+                users: { ...prev.users, ...nextUsers },
+                rooms: { ...prev.rooms, ...nextRooms },
+            }));
+        };
+        void resolve();
+        return () => { cancelled = true; };
+    }, [computed, nameDirectory.users, nameDirectory.rooms]);
 
     const updatedLabel = useMemo(() => {
         void tick;
@@ -998,12 +1054,7 @@ export default function AnalyticsPage() {
                 </button>
 
                 <div className="an-kpi-card">
-                    <span className="an-kpi-label">
-                        Personal Finance &amp; Udhar
-                        {((deep?.personalTotal || 0) + (deep?.udharTotal || 0)) >= OUTLIER_THRESHOLD_INR && (
-                            <span className="an-outlier-pill">Outlier</span>
-                        )}
-                    </span>
+                    <span className="an-kpi-label">Personal Finance &amp; Udhar</span>
                     {deepLoading && !deep ? (
                         <>
                             <SkeletonBlock height={32} width="60%" />
@@ -1043,6 +1094,101 @@ export default function AnalyticsPage() {
 
             {/* Dynamic Growth Chart */}
             <GrowthTrendChart buckets={computed.trendBuckets} rangeLabel={activeRangeObj.label} />
+
+            {/* Most Active Users & Rooms Leaderboards */}
+            <div className="an-grid" style={{ marginTop: 20 }}>
+                <div className="an-card">
+                    <div className="an-card-header-row">
+                        <h3>Most Active Users ({activeRangeObj.label})</h3>
+                        <button type="button" className="an-link-btn" onClick={() => navigate('/leaderboard')}>Full leaderboard →</button>
+                    </div>
+                    {deepLoading && !deep ? (
+                        <div className="an-bars">
+                            <SkeletonBlock height={36} />
+                            <SkeletonBlock height={36} />
+                            <SkeletonBlock height={36} />
+                        </div>
+                    ) : computed.topUsers.length === 0 ? (
+                        <p className="an-empty">No recorded user activity in this range</p>
+                    ) : (
+                        <div className="an-leader-list">
+                            {computed.topUsers.map((u, idx) => {
+                                const name = nameDirectory.users[u.id] || `${u.id.slice(0, 8)}…`;
+                                const pct = Math.max(8, Math.round((u.total / computed.topUsers[0].total) * 100));
+                                return (
+                                    <button
+                                        key={u.id}
+                                        type="button"
+                                        className="an-leader-row"
+                                        onClick={() => navigate(`/users/${u.id}`)}
+                                    >
+                                        <span className={`an-rank rank-${idx + 1}`}>#{idx + 1}</span>
+                                        <div className="an-leader-main">
+                                            <div className="an-leader-head">
+                                                <span className="an-leader-name">{name}</span>
+                                                <span className="an-leader-count">{u.total} actions</span>
+                                            </div>
+                                            <div className="an-leader-sub">
+                                                {u.expenses} exp · {u.payments} settled · {u.tasks} tasks
+                                                {u.volume > 0 ? ` · ${formatCompactINR(u.volume)}` : ''}
+                                            </div>
+                                            <div className="an-bar-track">
+                                                <div className="an-bar-fill" style={{ width: `${pct}%`, background: 'linear-gradient(90deg, #a993f5, #6f5cd6)' }} />
+                                            </div>
+                                        </div>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    )}
+                </div>
+
+                <div className="an-card">
+                    <div className="an-card-header-row">
+                        <h3>Most Active Rooms ({activeRangeObj.label})</h3>
+                        <button type="button" className="an-link-btn" onClick={() => navigate('/leaderboard')}>Full leaderboard →</button>
+                    </div>
+                    {deepLoading && !deep ? (
+                        <div className="an-bars">
+                            <SkeletonBlock height={36} />
+                            <SkeletonBlock height={36} />
+                            <SkeletonBlock height={36} />
+                        </div>
+                    ) : computed.topRooms.length === 0 ? (
+                        <p className="an-empty">No recorded room activity in this range</p>
+                    ) : (
+                        <div className="an-leader-list">
+                            {computed.topRooms.map((r, idx) => {
+                                const name = nameDirectory.rooms[r.id] || `${r.id.slice(0, 8)}…`;
+                                const pct = Math.max(8, Math.round((r.total / computed.topRooms[0].total) * 100));
+                                return (
+                                    <button
+                                        key={r.id}
+                                        type="button"
+                                        className="an-leader-row"
+                                        onClick={() => navigate(`/rooms/${r.id}`)}
+                                    >
+                                        <span className={`an-rank rank-${idx + 1}`}>#{idx + 1}</span>
+                                        <div className="an-leader-main">
+                                            <div className="an-leader-head">
+                                                <span className="an-leader-name">{name}</span>
+                                                <span className="an-leader-count">{r.total} actions</span>
+                                            </div>
+                                            <div className="an-leader-sub">
+                                                {r.expenses} exp · {r.payments} settled · {r.tasks} tasks
+                                                {r.volume > 0 ? ` · ${formatCompactINR(r.volume)}` : ''}
+                                            </div>
+                                            <div className="an-bar-track">
+                                                <div className="an-bar-fill" style={{ width: `${pct}%`, background: 'linear-gradient(90deg, #22d3ee, #0891b2)' }} />
+                                            </div>
+                                        </div>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    )}
+                </div>
+            </div>
 
             {/* Detailed Breakdowns */}
             <div className="an-grid" style={{ marginTop: 20 }}>
@@ -1136,79 +1282,6 @@ export default function AnalyticsPage() {
                     <p className="an-footnote">
                         Resolution rate: <strong>{computed.resolvedRate}%</strong> · All-time reports: {computed.bugsTotal}
                     </p>
-                </div>
-
-                {/* Largest Personal Finance & Udhar Entries (Outlier Inspector) */}
-                <div className="an-card an-card-full">
-                    <div className="an-card-header-row">
-                        <div>
-                            <h3>Largest Personal Finance &amp; Udhar Entries</h3>
-                            <p className="an-card-desc">
-                                Read-only outlier check to spot unrealistic amounts (flagged above ₹1 Cr). Copy the Firestore path to inspect or delete in Firebase Console.
-                            </p>
-                        </div>
-                    </div>
-
-                    {deepLoading && !deep ? (
-                        <div className="an-bars">
-                            <SkeletonBlock height={44} width="100%" />
-                            <SkeletonBlock height={44} width="100%" />
-                            <SkeletonBlock height={44} width="100%" />
-                        </div>
-                    ) : !deep?.topPersonalFinance || deep.topPersonalFinance.length === 0 ? (
-                        <p className="an-empty">No personal expense or udhar entries found.</p>
-                    ) : (
-                        <div className="an-outlier-list">
-                            {deep.topPersonalFinance.map(item => {
-                                const isOutlier = item.amount >= OUTLIER_THRESHOLD_INR;
-                                const owner = outlierUsers[item.userId];
-                                return (
-                                    <div key={item.path} className={`an-outlier-row ${isOutlier ? 'is-flagged' : ''}`}>
-                                        <div className="an-outlier-main">
-                                            <div className="an-outlier-top">
-                                                <span className={`an-source-badge ${item.source === 'udhar_transactions' ? 'is-udhar' : ''}`}>
-                                                    {item.label}
-                                                </span>
-                                                <span className="an-outlier-title">{item.title}</span>
-                                                {isOutlier && <span className="an-outlier-pill">Suspicious</span>}
-                                            </div>
-                                            <div className="an-outlier-meta">
-                                                <button
-                                                    type="button"
-                                                    className="an-outlier-user"
-                                                    onClick={() => item.userId && navigate(`/users/${item.userId}`)}
-                                                >
-                                                    {owner ? `${owner.name} (${owner.contact})` : item.userId || 'Unknown user'}
-                                                </button>
-                                                <span className="an-sep">·</span>
-                                                <span>{item.meta}</span>
-                                                {item.createdAt && (
-                                                    <>
-                                                        <span className="an-sep">·</span>
-                                                        <span>{format(new Date(item.createdAt), 'MMM d, yyyy')}</span>
-                                                    </>
-                                                )}
-                                            </div>
-                                            <code className="an-outlier-path">{item.path}</code>
-                                        </div>
-
-                                        <div className="an-outlier-right">
-                                            <span className="an-outlier-amount" title={formatINR(item.amount)}>
-                                                {formatCompactINR(item.amount)}
-                                            </span>
-                                            <button
-                                                type="button"
-                                                className="an-btn an-btn-sm"
-                                                onClick={() => handleCopyPath(item.path)}
-                                            >
-                                                {copiedPath === item.path ? 'Copied!' : 'Copy path'}
-                                            </button>
-                                        </div>
-                                    </div>
-                                );
-                            })}
-                        </div>
-                    )}
                 </div>
             </div>
         </div>

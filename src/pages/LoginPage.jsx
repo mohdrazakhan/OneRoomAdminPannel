@@ -4,6 +4,7 @@ import { auth } from '../config/firebase';
 import { checkIsPanelAdmin, isAllowedAdminEmail } from '../hooks/useAuth';
 import { clearAllAdminCaches } from '../utils/adminCache';
 import { useNavigate, useSearchParams } from 'react-router-dom';
+import oneRoomLogo from '../assets/logo.png';
 import './LoginPage.css';
 
 const ATTEMPTS_KEY = 'oneroom_admin_login_guard';
@@ -173,26 +174,41 @@ export default function LoginPage() {
 
     return (
         <div className="login-page">
-            {/* Background effects */}
-            <div className="login-bg-grid" />
-            <div className="login-bg-glow login-glow-1" />
-            <div className="login-bg-glow login-glow-2" />
+            {/* Layered obsidian architectural background — glass panels, clay shapes & curved contours (zero blue cast) */}
+            <div className="login-bg-mesh" aria-hidden="true" />
+            <div className="login-bg-grain" aria-hidden="true" />
+            <div className="login-clay-shape clay-sphere-tl" aria-hidden="true" />
+            <div className="login-clay-shape clay-pill-br" aria-hidden="true" />
+            <div className="login-clay-shape clay-ring-tr" aria-hidden="true" />
+            <div className="login-glass-slab slab-left" aria-hidden="true" />
+            <div className="login-glass-slab slab-right" aria-hidden="true" />
+            <svg className="login-contours" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" fill="none" aria-hidden="true">
+                <path d="M-120 620 C200 480, 420 720, 720 560 C1020 400, 1240 620, 1560 470" stroke="rgba(255,255,255,0.06)" strokeWidth="1.5" />
+                <path d="M-120 690 C220 550, 450 780, 760 620 C1070 460, 1260 690, 1560 540" stroke="rgba(169,147,245,0.09)" strokeWidth="1.5" />
+                <path d="M-120 760 C240 620, 480 840, 800 680 C1120 520, 1280 760, 1560 610" stroke="rgba(255,255,255,0.04)" strokeWidth="1.2" />
+                <path d="M260 720 V380 C260 330 288 286 332 264 L680 120 C705 109 735 109 760 120 L1108 264 C1152 286 1180 330 1180 380 V720" stroke="rgba(255,255,255,0.055)" strokeWidth="1.5" />
+            </svg>
 
             <div className="login-card animate-fade-in-up">
-                {/* Logo */}
+                <div className="login-card-sheen" aria-hidden="true" />
+
+                {/* Real One Room logo inside tactile claymorphic glass plinth */}
                 <div className="login-logo-wrap">
-                    <div className="login-logo">
-                        <svg width="44" height="44" viewBox="0 0 32 32" fill="none">
-                            <rect width="32" height="32" rx="8" fill="url(#lg)" />
-                            <path d="M10 16.5C10 13.5 12.5 11 16 11C19.5 11 22 13.5 22 16.5C22 19.5 19.5 22 16 22" stroke="white" strokeWidth="2" strokeLinecap="round"/>
-                            <circle cx="16" cy="16.5" r="2" fill="white"/>
-                            <defs><linearGradient id="lg" x1="0" y1="0" x2="32" y2="32"><stop stopColor="#8e7cf0"/><stop offset="1" stopColor="#674eeb"/></linearGradient></defs>
-                        </svg>
+                    <div className="login-logo-plinth">
+                        <img src={oneRoomLogo} alt="One Room" className="login-logo-img" />
                     </div>
                 </div>
 
-                <h1 className="login-title">One Room Admin</h1>
-                <p className="login-desc">Restricted Administrator Portal</p>
+                <h1 className="login-title">One Room</h1>
+                <p className="login-desc">Admin Control Portal</p>
+
+                <div className="login-pills-row" aria-hidden="true">
+                    <span>Shared Living</span>
+                    <span>•</span>
+                    <span>Live Analytics</span>
+                    <span>•</span>
+                    <span>Moderation</span>
+                </div>
 
                 {reason === 'timeout' && !error && (
                     <div className="login-notice animate-fade-in" role="status">
@@ -212,8 +228,8 @@ export default function LoginPage() {
                     <div className="login-field">
                         <label htmlFor="login-email">Admin Email</label>
                         <div className="login-input-wrap">
-                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                                <rect x="2" y="4" width="20" height="16" rx="2"/>
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                                <rect x="2" y="4" width="20" height="16" rx="4"/>
                                 <path d="M22 7l-10 6L2 7"/>
                             </svg>
                             <input
@@ -236,8 +252,8 @@ export default function LoginPage() {
                     <div className="login-field">
                         <label htmlFor="login-password">Password</label>
                         <div className="login-input-wrap">
-                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                                <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                                <rect x="3" y="11" width="18" height="11" rx="3.5" ry="3.5"/>
                                 <path d="M7 11V7a5 5 0 0110 0v4"/>
                             </svg>
                             <input
@@ -259,9 +275,9 @@ export default function LoginPage() {
                                 tabIndex={-1}
                             >
                                 {showPassword ? (
-                                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M17.94 17.94A10.07 10.07 0 0112 20c-7 0-11-8-11-8a18.45 18.45 0 015.06-5.94M9.9 4.24A9.12 9.12 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.16 3.19m-6.72-1.07a3 3 0 11-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+                                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M17.94 17.94A10.07 10.07 0 0112 20c-7 0-11-8-11-8a18.45 18.45 0 015.06-5.94M9.9 4.24A9.12 9.12 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.16 3.19m-6.72-1.07a3 3 0 11-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
                                 ) : (
-                                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
                                 )}
                             </button>
                         </div>
@@ -275,7 +291,7 @@ export default function LoginPage() {
                         ) : (
                             <>
                                 Sign In
-                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
                                     <line x1="5" y1="12" x2="19" y2="12"/>
                                     <polyline points="12,5 19,12 12,19"/>
                                 </svg>
@@ -284,13 +300,8 @@ export default function LoginPage() {
                     </button>
                 </form>
 
-                <div className="login-security-badge">
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-                    <span>Single-account access · Auto-lock after 30m idle</span>
-                </div>
-
                 <p className="login-footer-text">
-                    No sign-up or self-service recovery · Authorized access only
+                    One Room · Authorized access only
                 </p>
             </div>
         </div>

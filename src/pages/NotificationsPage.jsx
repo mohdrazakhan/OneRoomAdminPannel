@@ -29,6 +29,9 @@ export default function NotificationsPage() {
     const [status, setStatus] = useState(null);
     const sendingRef = useRef(false);
     const scheduleRequest = useRef(null);
+    const composeRef = useRef(null);
+    const [loadedFromId, setLoadedFromId] = useState(null);
+    const [confirmPayload, setConfirmPayload] = useState(null);
     const [sendMode, setSendMode] = useState('now');
     const [sendAt, setSendAt] = useState('');
     const [scheduleRows, setScheduleRows] = useState(null);
@@ -141,7 +144,44 @@ export default function NotificationsPage() {
         return r.name?.toLowerCase().includes(roomSearch.toLowerCase());
     }).slice(0, 10);
 
-    const handleSend = async () => {
+    // Close confirmation popup safely with Escape key
+    useEffect(() => {
+        if (!confirmPayload) return;
+        const onKey = (e) => {
+            if (e.key === 'Escape' && !sendingRef.current) setConfirmPayload(null);
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, [confirmPayload]);
+
+    const handleLoadFromHistory = (item) => {
+        if (sendingRef.current) return;
+        const nextType = item.type === 'individual' || item.type === 'room' ? item.type : 'broadcast';
+        setTab(nextType);
+        setTitle(item.title || '');
+        setBody(item.body || '');
+        setSendMode('now');
+        setSendAt('');
+        setLoadedFromId(item.id);
+        setStatus(null);
+
+        if (nextType === 'individual') {
+            const match = item.targetId ? (users || []).find(u => u.id === item.targetId) : null;
+            setSelectedUser(match || null);
+            setUserSearch('');
+        } else if (nextType === 'room') {
+            const match = item.targetId ? (rooms || []).find(r => r.id === item.targetId) : null;
+            setSelectedRoom(match || null);
+            setRoomSearch('');
+        } else {
+            setSelectedUser(null);
+            setSelectedRoom(null);
+        }
+
+        composeRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    };
+
+    const handleRequestSend = () => {
         if (sendingRef.current) return;
         if (!title.trim() || !body.trim()) {
             setStatus({ type: 'error', msg: 'Title and body are required' });
@@ -163,6 +203,27 @@ export default function NotificationsPage() {
             setStatus({ type: 'error', msg: 'Choose a future date and time.' });
             return;
         }
+
+        setStatus(null);
+        setConfirmPayload({
+            type: tab,
+            title: title.trim(),
+            body: body.trim(),
+            sendMode,
+            scheduledAtMs,
+            targetLabel: tab === 'broadcast'
+                ? 'All subscribed devices (Broadcast)'
+                : tab === 'individual'
+                    ? (selectedUser?.displayName || selectedUser?.email || selectedUser?.id)
+                    : (selectedRoom?.name || selectedRoom?.id),
+        });
+    };
+
+    const handleConfirmSend = async () => {
+        if (sendingRef.current || !confirmPayload) return;
+        const { type: sendType, title: sendTitle, body: sendBody, sendMode: mode, scheduledAtMs } = confirmPayload;
+        setConfirmPayload(null);
+
         sendingRef.current = true;
         setSending(true);
         setStatus(null);
@@ -172,15 +233,15 @@ export default function NotificationsPage() {
             const sendNotification = httpsCallable(functions, 'sendAdminNotification');
 
             const payload = {
-                type: tab,
-                title: title.trim(),
-                body: body.trim(),
+                type: sendType,
+                title: sendTitle,
+                body: sendBody,
             };
 
-            if (tab === 'individual') payload.userId = selectedUser.id;
-            if (tab === 'room') payload.roomId = selectedRoom.id;
+            if (sendType === 'individual') payload.userId = selectedUser?.id;
+            if (sendType === 'room') payload.roomId = selectedRoom?.id;
 
-            if (sendMode === 'schedule') {
+            if (mode === 'schedule') {
                 const spec = JSON.stringify({ ...payload, scheduledAtMs });
                 if (scheduleRequest.current?.spec !== spec) {
                     scheduleRequest.current = { spec, id: crypto.randomUUID() };
@@ -193,15 +254,16 @@ export default function NotificationsPage() {
                 setTitle('');
                 setBody('');
                 setSendAt('');
+                setLoadedFromId(null);
                 await refreshSchedule();
                 return;
             }
             const result = await sendNotification(payload);
 
-            const accepted = topicSend(tab) ? null : Number(result.data?.sent ?? 0);
-            const message = tab === 'broadcast'
+            const accepted = topicSend(sendType) ? null : Number(result.data?.sent ?? 0);
+            const message = sendType === 'broadcast'
                 ? 'Broadcast sent to subscribed devices. Delivery count is unavailable.'
-                : tab === 'room'
+                : sendType === 'room'
                     ? 'Room notification sent to subscribed devices. Delivery count is unavailable.'
                     : accepted > 0
                         ? `Push service accepted ${accepted} device request${accepted === 1 ? '' : 's'}. Delivery is not confirmed.`
@@ -211,11 +273,12 @@ export default function NotificationsPage() {
             if (accepted === 0) return;
             setTitle('');
             setBody('');
+            setLoadedFromId(null);
 
             const row = {
-                type: tab, title: payload.title, body: payload.body,
+                type: sendType, title: payload.title, body: payload.body,
                 targetId: payload.userId ?? payload.roomId ?? 'all',
-                targetName: (tab === 'individual' ? selectedUser?.displayName : tab === 'room' ? selectedRoom?.name : 'Subscribed devices') || 'Selected recipient',
+                targetName: (sendType === 'individual' ? selectedUser?.displayName : sendType === 'room' ? selectedRoom?.name : 'Subscribed devices') || 'Selected recipient',
                 sent: accepted,
             };
             try {
@@ -234,7 +297,7 @@ export default function NotificationsPage() {
             console.error('Send notification failed:', err);
             setStatus({
                 type: 'error',
-                msg: sendMode === 'schedule'
+                msg: mode === 'schedule'
                     ? `Schedule was not confirmed: ${err.message}. Check Scheduled Pushes before retrying.`
                     : `Send was not confirmed: ${err.message}. Check the outcome before retrying.`
             });
@@ -256,7 +319,7 @@ export default function NotificationsPage() {
 
             <div className="notif-layout">
                 {/* Compose area */}
-                <div className="notif-compose">
+                <div className="notif-compose" ref={composeRef}>
                     <div className="notif-tabs">
                         <button className={`notif-tab ${tab === 'broadcast' ? 'notif-tab-active' : ''}`} disabled={sending} onClick={() => { setTab('broadcast'); setStatus(null); }}>
                             📢 Broadcast
@@ -270,6 +333,17 @@ export default function NotificationsPage() {
                     </div>
 
                     <div className="notif-form">
+                        {loadedFromId && (
+                            <div className="notif-loaded-banner" role="status">
+                                <span>Loaded from history — review and click Send when ready.</span>
+                                <button
+                                    type="button"
+                                    onClick={() => { setTitle(''); setBody(''); setLoadedFromId(null); }}
+                                >
+                                    Clear
+                                </button>
+                            </div>
+                        )}
                         {/* Target selector */}
                         {tab === 'individual' && (
                             <div className="notif-target">
@@ -389,7 +463,7 @@ export default function NotificationsPage() {
                             </div>
                         )}
 
-                        <button className="notif-send-btn" onClick={handleSend} disabled={sending}>
+                        <button type="button" className="notif-send-btn" onClick={handleRequestSend} disabled={sending}>
                             {sending ? (
                                 <><div className="btn-loader" /> {sendMode === 'schedule' ? 'Scheduling...' : 'Sending...'}</>
                             ) : (
@@ -431,7 +505,10 @@ export default function NotificationsPage() {
 
                 {/* History */}
                 <div className="notif-history">
-                    <h3 className="nh-title">Campaign History</h3>
+                    <div className="nh-head-row">
+                        <h3 className="nh-title">Campaign History</h3>
+                        <span className="nh-hint">Click any item to load &amp; resend</span>
+                    </div>
                     {historyLoading ? (
                         <div className="ap-skeleton-table" style={{ padding: 12 }}>
                             {[1, 2, 3, 4].map(i => <div key={i} className="ap-skeleton-row" />)}
@@ -442,11 +519,17 @@ export default function NotificationsPage() {
                         <>
                             <div className="nh-list">
                                 {history.slice((historyPage - 1) * historyPageSize, historyPage * historyPageSize).map(h => (
-                                    <div key={h.id} className="nh-item">
+                                    <button
+                                        type="button"
+                                        key={h.id}
+                                        className={`nh-item nh-item-clickable ${loadedFromId === h.id ? 'is-loaded' : ''}`}
+                                        onClick={() => handleLoadFromHistory(h)}
+                                        title="Click to load this notification into the editor"
+                                    >
                                         <div className="nh-item-header">
                                             <span className={`nh-type nh-type-${h.type}`}>
-                                                {h.type === 'broadcast' ? '📢' : h.type === 'individual' ? '👤' : '🏠'}
-                                                {h.type}
+                                                <span>{h.type === 'broadcast' ? '📢' : h.type === 'individual' ? '👤' : '🏠'}</span>
+                                                <span>{h.type}</span>
                                             </span>
                                             <span className="nh-time">{h.createdAt ? formatDistanceToNow(h.createdAt, { addSuffix: true }) : '—'}</span>
                                         </div>
@@ -454,9 +537,9 @@ export default function NotificationsPage() {
                                         <p className="nh-body-text">{h.body}</p>
                                         <div className="nh-footer">
                                             <span className="nh-target">To: {h.type === 'broadcast' ? 'Subscribed devices' : h.targetName || 'Selected recipient'}</span>
-                                            {topicSend(h.type) ? <span className="nh-sent">Delivery count unavailable</span> : h.sent > 0 && <span className="nh-sent">{h.sent} accepted by push service</span>}
+                                            <span className="nh-resend-pill">Load &amp; resend →</span>
                                         </div>
-                                    </div>
+                                    </button>
                                 ))}
                             </div>
                             <Pagination
@@ -470,6 +553,67 @@ export default function NotificationsPage() {
                     )}
                 </div>
             </div>
+
+            {/* Confirmation Modal */}
+            {confirmPayload && (
+                <div
+                    className="notif-modal-overlay"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="notif-confirm-title"
+                    onClick={() => setConfirmPayload(null)}
+                >
+                    <div className="notif-modal" onClick={e => e.stopPropagation()}>
+                        <div className="notif-modal-head">
+                            <h3 id="notif-confirm-title">
+                                {confirmPayload.sendMode === 'schedule' ? 'Confirm Scheduled Push' : 'Confirm Notification Broadcast'}
+                            </h3>
+                            <button
+                                type="button"
+                                className="notif-modal-close"
+                                aria-label="Close"
+                                onClick={() => setConfirmPayload(null)}
+                            >
+                                ✕
+                            </button>
+                        </div>
+
+                        <div className="notif-modal-meta">
+                            <div>
+                                <span className="nm-label">Audience</span>
+                                <span className="nm-val">{confirmPayload.targetLabel}</span>
+                            </div>
+                            <div>
+                                <span className="nm-label">Timing</span>
+                                <span className="nm-val">
+                                    {confirmPayload.sendMode === 'schedule'
+                                        ? displayScheduleTime(confirmPayload.scheduledAtMs)
+                                        : 'Send immediately'}
+                                </span>
+                            </div>
+                        </div>
+
+                        <div className="notif-modal-preview">
+                            <span className="nm-label">Preview</span>
+                            <p className="nm-preview-title">{confirmPayload.title}</p>
+                            <p className="nm-preview-body">{confirmPayload.body}</p>
+                        </div>
+
+                        <p className="notif-modal-warn">
+                            Once sent, push notifications cannot be recalled from users&apos; devices.
+                        </p>
+
+                        <div className="notif-modal-actions">
+                            <button type="button" className="notif-modal-cancel" onClick={() => setConfirmPayload(null)}>
+                                Cancel
+                            </button>
+                            <button type="button" className="notif-modal-confirm" onClick={handleConfirmSend}>
+                                {confirmPayload.sendMode === 'schedule' ? 'Confirm & Schedule' : 'Confirm & Send'}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
         </div>
     );
 }

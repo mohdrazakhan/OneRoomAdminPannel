@@ -106,21 +106,25 @@
 .ap-btn {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 8px 13px;
+    gap: 7px;
+    padding: 9px 15px;
     font-size: 0.8rem;
     font-weight: 600;
     color: var(--text-secondary);
-    background: var(--bg-elevated);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
+    background: linear-gradient(155deg, rgba(30, 30, 32, 0.84), rgba(18, 18, 20, 0.9));
+    border: 1px solid rgba(255, 255, 255, 0.085);
+    border-radius: 14px;
+    box-shadow:
+        0 8px 18px rgba(0, 0, 0, 0.45),
+        inset 0 1px 0 rgba(255, 255, 255, 0.1),
+        inset 0 -2px 4px rgba(0, 0, 0, 0.4);
     transition: all var(--transition-fast);
 }
 
 .ap-btn:hover:not(:disabled) {
-    border-color: var(--border-hover);
+    border-color: rgba(255, 255, 255, 0.16);
     color: var(--text-primary);
-    background: var(--bg-card-hover);
+    transform: translateY(-1px);
 }
 
 .ap-btn:disabled {
@@ -129,15 +133,14 @@
 }
 
 .ap-btn-primary {
-    background: var(--primary-dim);
-    border-color: var(--border-active);
-    color: var(--text-accent);
+    background: linear-gradient(135deg, rgba(169, 147, 245, 0.24), rgba(111, 92, 214, 0.16));
+    border-color: rgba(169, 147, 245, 0.34);
+    color: #efe9ff;
 }
 
 .ap-btn-primary:hover:not(:disabled) {
-    background: rgba(142, 124, 240, 0.24);
-    border-color: var(--primary);
-    color: var(--text-primary);
+    border-color: rgba(169, 147, 245, 0.55);
+    color: #ffffff;
 }
 
 .ap-btn.is-busy svg {
@@ -173,13 +176,16 @@
 }
 
 .ap-skeleton-table {
-    background: var(--bg-card);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-lg);
-    padding: 16px;
+    background: linear-gradient(165deg, rgba(28, 28, 30, 0.72), rgba(16, 16, 18, 0.82));
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 22px;
+    padding: 18px;
     display: flex;
     flex-direction: column;
     gap: 12px;
+    box-shadow: var(--shadow-md);
 }
 
 .ap-skeleton-row {

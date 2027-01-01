@@ -21,6 +21,7 @@ const CertificatesPage = lazy(() => import('./pages/CertificatesPage'));
 const DashboardPage = lazy(() => import('./pages/DashboardPage'));
 const BugDetailPage = lazy(() => import('./pages/BugDetailPage'));
 const ActivityPage = lazy(() => import('./pages/ActivityPage'));
+const LeaderboardPage = lazy(() => import('./pages/LeaderboardPage'));
 const PublicStatsPage = lazy(() => import('./pages/PublicStatsPage'));
 
 function RouteLoader() {
@@ -112,19 +113,24 @@ function AdminLayout({ user, bugCounts, onBugCountsChange }) {
 
             {/* Mobile hamburger */}
             <button
+                type="button"
                 className="mobile-menu-btn"
+                aria-label="Open navigation menu"
                 onClick={() => setMobileOpen(true)}
                 style={{
                     display: 'none',
                     position: 'fixed',
-                    top: 16,
-                    left: 16,
+                    top: 14,
+                    left: 14,
                     zIndex: 90,
-                    background: 'var(--bg-card)',
-                    border: '1px solid var(--border)',
-                    borderRadius: 'var(--radius-md)',
+                    background: 'rgba(26, 26, 28, 0.86)',
+                    backdropFilter: 'blur(16px)',
+                    WebkitBackdropFilter: 'blur(16px)',
+                    border: '1px solid rgba(255, 255, 255, 0.1)',
+                    borderRadius: '14px',
                     padding: '10px',
-                    color: 'var(--text-secondary)',
+                    color: 'var(--text-primary)',
+                    boxShadow: '0 8px 20px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.1)',
                 }}
             >
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -148,6 +154,7 @@ function AdminLayout({ user, bugCounts, onBugCountsChange }) {
                         <Route path="/certificates" element={<CertificatesPage />} />
                         <Route path="/bugs" element={<DashboardPage onBugCountsChange={onBugCountsChange} />} />
                         <Route path="/activity" element={<ActivityPage />} />
+                        <Route path="/leaderboard" element={<LeaderboardPage />} />
                         <Route path="/logs" element={<Navigate to="/activity" replace />} />
                         <Route path="/bugs/:id" element={<BugDetailPage />} />
                         {/* Legacy bug route redirect */}

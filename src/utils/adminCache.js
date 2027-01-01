@@ -34,6 +34,7 @@ export function clearAllAdminCaches() {
     try {
         localStorage.removeItem('oneroom_analytics_cache_v2');
         localStorage.removeItem('oneroom_analytics_cache_v3');
+        localStorage.removeItem('oneroom_analytics_cache_v4');
     } catch {
         // Ignore storage errors
     }
